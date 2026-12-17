@@ -8,10 +8,10 @@ const simulation = require('../src/core/mission-simulation.js');
 
 const earthOrbitIds = ['sputnik-1', 'vostok-1', 'vostok-6', 'voskhod-2'];
 const lunarIds = ['luna-2', 'luna-9', 'apollo-11', 'apollo-13', 'luna-17-lunokhod-1'];
-const interplanetaryIds = ['mariner-2'];
+const interplanetaryIds = ['mariner-2', 'venera-7', 'mars-3', 'mariner-10', 'viking-1'];
 const readyIds = [...earthOrbitIds, ...lunarIds, ...interplanetaryIds];
 
-test('подготовлены четыре околоземные, пять лунных и первая межпланетная миссия', () => {
+test('подготовлены четыре околоземные, пять лунных и пять межпланетных миссий', () => {
     const ready = missions.filter(mission => mission.dataStatus === 'trajectory-ready');
     assert.deepEqual(ready.map(mission => mission.id), readyIds);
     ready.forEach(mission => {
@@ -19,6 +19,167 @@ test('подготовлены четыре околоземные, пять л�
         assert.ok(simulation.primarySegment(mission));
         assert.ok(mission.vehicle.facts.length >= 3);
     });
+});
+
+test('Mariner 10 проходит Венеру и три встречи с Меркурием в единой километровой шкале', () => {
+    const mission = missions.find(item => item.id === 'mariner-10');
+    const segment = simulation.heliocentricTransferSegment(mission);
+    assert.equal(segment.encounters.length, 4);
+    const start = simulation.positionAtProgress(mission, 0);
+    const earth = simulation.heliocentricBodyPosition(mission, 'Earth', 0);
+    assert.ok(Math.abs(Math.hypot(start.x - earth.x, start.y - earth.y, start.z - earth.z)
+        - segment.presentationOriginOffsetAu) < 1e-10);
+
+    assert.deepEqual(segment.encounters.map(encounter => encounter.closestApproachKm), [5768, 703, 48069, 327]);
+    segment.encounters.forEach(encounter => {
+        const craft = simulation.positionAtProgress(mission, encounter.progress);
+        const body = simulation.heliocentricBodyPosition(mission, encounter.body, encounter.progress);
+        const heightAt = progress => {
+            const position = simulation.positionAtProgress(mission, progress);
+            const planet = simulation.heliocentricBodyPosition(mission, encounter.body, progress);
+            return Math.hypot(position.x - planet.x, position.y - planet.y)
+                * segment.presentationKmPerAu - encounter.radiusKm;
+        };
+        assert.ok(Math.abs(heightAt(encounter.progress) - encounter.closestApproachKm) < .01,
+            `${encounter.body} ${encounter.progress}: физический радиус и высота пролёта`);
+        assert.equal(craft.z, body.z);
+        for (let step = -100; step <= 100; step += 1) {
+            if (step === 0) continue;
+            assert.ok(heightAt(encounter.progress + step / 2000) > encounter.closestApproachKm,
+                `${encounter.body} ${encounter.progress}: пролёт должен быть минимумом расстояния`);
+        }
+
+        const before = simulation.positionAtProgress(mission, encounter.progress - .0005);
+        const after = simulation.positionAtProgress(mission, encounter.progress + .0005);
+        const incoming = Math.atan2(craft.y - before.y, craft.x - before.x);
+        const outgoing = Math.atan2(after.y - craft.y, after.x - craft.x);
+        const turn = Math.abs(Math.atan2(Math.sin(outgoing - incoming), Math.cos(outgoing - incoming)));
+        assert.ok(turn < .08, `${encounter.body} ${encounter.progress}: в точке встречи не должно быть угла`);
+    });
+
+    const mariner2 = missions.find(item => item.id === 'mariner-2');
+    const mariner2Segment = simulation.heliocentricTransferSegment(mariner2);
+    const venusEncounter = segment.encounters[0];
+    assert.equal(simulation.heliocentricCameraState(mission, venusEncounter.progress).zoom,
+        simulation.heliocentricCameraState(mariner2, mariner2Segment.encounterProgress).zoom);
+    const oldSurfaceGap = mariner2Segment.presentationClosestApproachAu
+        - mariner2Segment.targetRadiusKm / mariner2Segment.presentationKmPerAu;
+    const newSurfaceGap = venusEncounter.closestApproachKm / segment.presentationKmPerAu;
+    assert.ok(Math.abs(oldSurfaceGap / newSurfaceGap - 34854 / 5768) < .02,
+        'просвет Mariner 10 у Венеры должен быть почти в шесть раз меньше, чем у Mariner 2');
+});
+
+test('Mariner 10 делает по полному обороту вокруг Солнца между пролётами Меркурия', () => {
+    const mission = missions.find(item => item.id === 'mariner-10');
+    const encounters = simulation.heliocentricTransferSegment(mission).encounters.slice(1);
+    for (let index = 1; index < encounters.length; index += 1) {
+        const start = encounters[index - 1].progress;
+        const end = encounters[index].progress;
+        let previous = -Infinity;
+        let total = 0;
+        for (let sample = 0; sample <= 360; sample += 1) {
+            const point = simulation.positionAtProgress(mission, start + (end - start) * sample / 360);
+            const angle = Math.atan2(point.y, point.x);
+            if (sample > 0) {
+                const delta = Math.atan2(Math.sin(angle - previous), Math.cos(angle - previous));
+                assert.ok(delta > 0, 'космический аппарат движется вокруг Солнца в одном направлении');
+                total += delta;
+            }
+            previous = angle;
+        }
+        assert.ok(Math.abs(total - 2 * Math.PI) < .21);
+    }
+});
+
+test('межпланетные аппараты начинают у края Земли и сразу удаляются с нужной стороны', () => {
+    const trailing = new Set(['mariner-2', 'venera-7', 'mariner-10']);
+    for (const id of interplanetaryIds) {
+        const mission = missions.find(item => item.id === id);
+        const segment = simulation.heliocentricTransferSegment(mission);
+        const start = simulation.positionAtProgress(mission, 0);
+        const earth = simulation.heliocentricBodyPosition(mission, 'Earth', 0);
+        const next = simulation.positionAtProgress(mission, .0001);
+        const movedEarth = simulation.heliocentricBodyPosition(mission, 'Earth', .0001);
+        const dx = start.x - earth.x;
+        const dy = start.y - earth.y;
+        const dot = dx * (movedEarth.x - earth.x) + dy * (movedEarth.y - earth.y);
+        assert.ok(Math.abs(Math.hypot(dx, dy) - segment.presentationOriginOffsetAu) < 1e-10, id);
+        assert.equal(dot < 0, trailing.has(id), id);
+        assert.ok(Math.hypot(next.x - movedEarth.x, next.y - movedEarth.y)
+            > segment.presentationOriginOffsetAu, id);
+    }
+});
+
+test('Марс-3 идёт прямо к поверхности без ложной орбиты посадочного аппарата', () => {
+    const mission = missions.find(item => item.id === 'mars-3');
+    const segment = simulation.heliocentricTransferSegment(mission);
+    const start = simulation.positionAtProgress(mission, 0);
+    const earth = simulation.heliocentricBodyPosition(mission, 'Earth', 0);
+    assert.ok(Math.abs(Math.hypot(start.x - earth.x, start.y - earth.y, start.z - earth.z)
+        - segment.presentationOriginOffsetAu) < 1e-10);
+    assert.equal(simulation.positionAtProgress(mission, .7).phase, 'interplanetary-cruise');
+    assert.equal(simulation.positionAtProgress(mission, .72).phase, 'planetary-surface');
+    assert.equal(segment.arrivalMode, 'landing');
+    assert.equal(segment.encounterHemisphere, 'trajectory');
+    assert.equal(simulation.secondaryOrbiterAtProgress(mission, .67), null);
+    assert.equal(simulation.secondaryOrbiterAtProgress(mission, .7).phase, 'orbiter-approach');
+    assert.equal(simulation.secondaryOrbiterAtProgress(mission, .75).phase, 'planetary-orbit');
+});
+
+test('Viking 1 сначала выходит на вытянутую орбиту Марса, затем садится', () => {
+    const mission = missions.find(item => item.id === 'viking-1');
+    const segment = simulation.heliocentricTransferSegment(mission);
+    assert.equal(segment.arrivalMode, 'orbit-landing');
+    assert.equal(simulation.positionAtProgress(mission, .54).phase, 'planetary-orbit');
+    assert.equal(simulation.positionAtProgress(mission, .6).phase, 'planetary-orbit');
+    assert.equal(simulation.positionAtProgress(mission, .7).phase, 'atmospheric-entry');
+    assert.equal(simulation.positionAtProgress(mission, .73).phase, 'planetary-surface');
+    assert.equal(simulation.positionAtProgress(mission, 1).phase, 'planetary-surface');
+    assert.equal(simulation.secondaryOrbiterAtProgress(mission, .74).phase, 'planetary-orbit');
+    assert.equal(simulation.secondaryOrbiterAtProgress(mission, .9), null);
+
+    const mars = simulation.heliocentricBodyPosition(mission, 'Mars', .54);
+    const insertion = simulation.positionAtProgress(mission, .54);
+    const displayedRadiusKm = Math.hypot(
+        insertion.x - mars.x, insertion.y - mars.y, insertion.z - mars.z
+    ) * segment.presentationKmPerAu;
+    assert.ok(Math.abs(displayedRadiusKm - (segment.targetRadiusKm + 1500)) < 2,
+        'перицентр должен использовать ту же километровую шкалу, что размер Марса');
+});
+
+test('Венера-7 стартует с края движущейся Земли и садится на ночной стороне Венеры', () => {
+    const mission = missions.find(item => item.id === 'venera-7');
+    const segment = simulation.heliocentricTransferSegment(mission);
+    assert.equal(segment.departureProgress, 0);
+    assert.equal(segment.arrivalMode, 'landing');
+    assert.equal(segment.encounterHemisphere, 'night');
+    assert.equal(segment.closestApproachKm, 0);
+    assert.ok(Math.abs(
+        segment.presentationClosestApproachAu * segment.presentationKmPerAu
+        - segment.targetRadiusKm
+    ) < 1, 'посадка должна совпадать с радиусом Венеры в линейной локальной шкале');
+
+    const start = simulation.positionAtProgress(mission, 0);
+    const earth = simulation.heliocentricBodyPosition(mission, 'Earth', 0);
+    assert.ok(Math.abs(
+        Math.hypot(start.x - earth.x, start.y - earth.y, start.z - earth.z)
+        - segment.presentationOriginOffsetAu
+    ) < 1e-10, 'стартовая точка должна касаться экранного маркера Земли');
+    assert.notDeepEqual(
+        simulation.heliocentricBodyPosition(mission, 'Earth', 0),
+        simulation.heliocentricBodyPosition(mission, 'Earth', .01),
+        'Земля должна двигаться с первого кадра'
+    );
+
+    const landing = simulation.positionAtProgress(mission, segment.encounterProgress);
+    const venus = simulation.heliocentricBodyPosition(mission, 'Venus', segment.encounterProgress);
+    const relative = { x: landing.x - venus.x, y: landing.y - venus.y, z: landing.z - venus.z };
+    assert.ok(Math.abs(Math.hypot(relative.x, relative.y, relative.z)
+        - segment.presentationClosestApproachAu) < 1e-8);
+    assert.ok(relative.x * venus.x + relative.y * venus.y + relative.z * venus.z > 0,
+        'посадка должна быть на ночной, противоположной Солнцу стороне');
+    assert.equal(landing.phase, 'planetary-surface');
+    assert.equal(simulation.positionAtProgress(mission, 1).phase, 'planetary-surface');
 });
 
 test('Mariner 2 идёт одной гладкой дугой к освещённой стороне эфемеридной Венеры', () => {
@@ -50,6 +211,10 @@ test('Mariner 2 идёт одной гладкой дугой к освещён�
     const venus = simulation.heliocentricBodyPosition(mission, 'Venus', segment.encounterProgress);
     assert.equal(segment.closestApproachReference, 'surface');
     assert.equal(segment.targetRadiusKm, 6051.8);
+    assert.ok(Math.abs(
+        segment.presentationClosestApproachAu * segment.presentationKmPerAu
+        - (segment.targetRadiusKm + segment.closestApproachKm)
+    ) < 1, 'размер Венеры и высота пролёта должны использовать одну линейную шкалу');
     assert.equal(
         simulation.missionDateAtProgress(mission, segment.encounterProgress).toISOString(),
         '1962-12-14T19:59:28.000Z'

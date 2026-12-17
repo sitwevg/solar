@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { version } = require('../package.json');
 
 const html = fs.readFileSync(path.resolve(__dirname, '..', 'index.html'), 'utf8');
 const missionSimulationCss = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'ui', 'mission-simulation.css'), 'utf8');
@@ -148,9 +149,9 @@ test('каталог миссий доступен с карты и блокир
     assert.match(html, /getImg\('moons\/moon\.png'\)/);
     assert.match(html, /id="mission-vehicle-info"/);
     assert.match(html, /id="mission-vehicle-image"/);
-    assert.match(html, /src\/core\/mission-schema\.js\?v=0\.5\.6/);
-    assert.match(html, /src\/data\/missions\.js\?v=0\.5\.6/);
-    assert.match(html, /src\/core\/mission-simulation\.js\?v=0\.5\.6/);
+    for (const script of ['core/mission-schema', 'data/missions', 'core/mission-simulation']) {
+        assert.ok(html.includes(`src/${script}.js?v=${version}"`));
+    }
     assert.match(html, /updateMissionStory\(elapsedFraction\)/);
     assert.match(html, /src\/ui\/mission-simulation\.css\?v=0\.4\.2/);
     assert.match(html, /src\/ui\/mission-catalog\.css\?v=0\.1\.3/);
@@ -179,7 +180,8 @@ test('каталог миссий доступен с карты и блокир
     assert.match(html, /missionManualZoom = Math\.max\(\.5, Math\.min\(1\.8/);
     assert.doesNotMatch(html, /mission-zoom-hint/);
     assert.doesNotMatch(html, /mission-accuracy/);
-    assert.match(html, /const pathProgress = progress \* index \/ pathSampleCount/);
+    assert.match(html, /flightEnd \* index \/ pathSampleCount/);
+    assert.match(html, /pathProgresses\.push\(knot\.progress\)/);
     assert.match(html, /screenPoint\(\s*missionSimulationApi\.positionAtProgress\(activeMission, pathProgress\)/);
     assert.doesNotMatch(html, /flybyDisplayPoint/);
     assert.doesNotMatch(html, /departurePointAtProgress/);

@@ -69,6 +69,7 @@
             'eva',
             'flyby',
             'gravity-assist',
+            'atmospheric-entry',
             'landing',
             'surface-operations',
             'return',
@@ -390,12 +391,93 @@
                 }
                 ['closestApproachKm', 'targetRadiusKm', 'presentationOriginOffsetAu',
                     'presentationClosestApproachAu'].forEach((field) => {
-                    if (Number.isFinite(segment[field]) && segment[field] <= 0) {
+                    const landingAtSurface = field === 'closestApproachKm'
+                        && segment.arrivalMode === 'landing' && segment[field] === 0;
+                    if (Number.isFinite(segment[field]) && segment[field] <= 0 && !landingAtSurface) {
                         pushError(errors, `${segmentPath}.${field}`, 'ожидалось положительное число');
                     }
                 });
                 if (!['center', 'surface'].includes(segment.closestApproachReference)) {
                     pushError(errors, `${segmentPath}.closestApproachReference`, 'ожидалось center или surface');
+                }
+                if (segment.arrivalMode !== undefined
+                    && !['flyby', 'landing', 'orbit-landing'].includes(segment.arrivalMode)) {
+                    pushError(errors, `${segmentPath}.arrivalMode`, 'ожидалось flyby, landing или orbit-landing');
+                }
+                if (segment.encounterHemisphere !== undefined
+                    && !['sunlit', 'night', 'trajectory'].includes(segment.encounterHemisphere)) {
+                    pushError(errors, `${segmentPath}.encounterHemisphere`, 'ожидалось sunlit, night или trajectory');
+                }
+                if (segment.arrivalAngleDeg !== undefined && !Number.isFinite(segment.arrivalAngleDeg)) {
+                    pushError(errors, `${segmentPath}.arrivalAngleDeg`, 'ожидалось конечное число');
+                }
+                if (!Number.isFinite(segment.presentationKmPerAu) || segment.presentationKmPerAu <= 0) {
+                    pushError(errors, `${segmentPath}.presentationKmPerAu`, 'ожидалось положительное число');
+                }
+                if (segment.earthEscapeDirection !== undefined) {
+                    const direction = segment.earthEscapeDirection;
+                    if (!isPlainObject(direction) || ![direction.x, direction.y, direction.z].every(Number.isFinite)
+                        || Math.hypot(direction.x, direction.y) === 0) {
+                        pushError(errors, `${segmentPath}.earthEscapeDirection`, 'ожидался вектор с ненулевой проекцией XY');
+                    }
+                }
+                if (segment.arrivalMode === 'orbit-landing') {
+                    if (!isPlainObject(segment.targetOperation)) {
+                        pushError(errors, `${segmentPath}.targetOperation`, 'ожидались параметры орбиты и посадки');
+                    } else {
+                        ['periapsisKm', 'apoapsisKm', 'displayTurns', 'descentStartProgress',
+                            'landingProgress'].forEach((field) => {
+                            if (!Number.isFinite(segment.targetOperation[field])) {
+                                pushError(errors, `${segmentPath}.targetOperation.${field}`, 'ожидалось конечное число');
+                            }
+                        });
+                        if (Number.isFinite(segment.targetOperation.periapsisKm)
+                            && Number.isFinite(segment.targetOperation.apoapsisKm)
+                            && segment.targetOperation.apoapsisKm < segment.targetOperation.periapsisKm) {
+                            pushError(errors, `${segmentPath}.targetOperation.apoapsisKm`, 'апоцентр не может быть ниже перицентра');
+                        }
+                        if (Number.isFinite(segment.targetOperation.descentStartProgress)
+                            && segment.targetOperation.descentStartProgress <= segment.encounterProgress) {
+                            pushError(errors, `${segmentPath}.targetOperation.descentStartProgress`, 'спуск должен начинаться после выхода на орбиту');
+                        }
+                        if (Number.isFinite(segment.targetOperation.landingProgress)
+                            && segment.targetOperation.landingProgress <= segment.targetOperation.descentStartProgress) {
+                            pushError(errors, `${segmentPath}.targetOperation.landingProgress`, 'посадка должна следовать после начала спуска');
+                        }
+                    }
+                }
+                if (segment.encounters !== undefined) {
+                    if (!Array.isArray(segment.encounters) || segment.encounters.length < 2) {
+                        pushError(errors, `${segmentPath}.encounters`, 'ожидалось не менее двух межпланетных встреч');
+                    } else {
+                        let previousProgress = 0;
+                        segment.encounters.forEach((encounter, encounterIndex) => {
+                            const encounterPath = `${segmentPath}.encounters[${encounterIndex}]`;
+                            if (!isPlainObject(encounter)) {
+                                pushError(errors, encounterPath, 'ожидалось описание встречи');
+                                return;
+                            }
+                            requireString(encounter.body, `${encounterPath}.body`, errors);
+                            ['progress', 'closestApproachKm', 'radiusKm'].forEach((field) => {
+                                if (!Number.isFinite(encounter[field]) || encounter[field] <= 0) {
+                                    pushError(errors, `${encounterPath}.${field}`, 'ожидалось положительное число');
+                                }
+                            });
+                            if (Number.isFinite(encounter.progress)
+                                && (encounter.progress <= previousProgress || encounter.progress >= 1)) {
+                                pushError(errors, `${encounterPath}.progress`, 'встречи должны идти по возрастанию внутри шкалы');
+                            }
+                            previousProgress = encounter.progress;
+                            if (!['sunlit', 'night'].includes(encounter.hemisphere)) {
+                                pushError(errors, `${encounterPath}.hemisphere`, 'неизвестная сторона пролёта');
+                            }
+                            if ((encounterIndex === segment.encounters.length - 1
+                                || encounter.returnPeriodDays !== undefined)
+                                && (!Number.isFinite(encounter.returnPeriodDays) || encounter.returnPeriodDays <= 0)) {
+                                pushError(errors, `${encounterPath}.returnPeriodDays`, 'ожидался положительный период в сутках');
+                            }
+                        });
+                    }
                 }
                 if (segment.launchAngleDeg !== undefined && !Number.isFinite(segment.launchAngleDeg)) {
                     pushError(errors, `${segmentPath}.launchAngleDeg`, 'ожидалось конечное число');
