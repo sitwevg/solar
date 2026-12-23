@@ -11,6 +11,8 @@
     'use strict';
 
     const EARTH_RADIUS_KM = 6371;
+    const BURN_UP_ALTITUDE_KM = 85;
+    const BAIKONUR_LAUNCH_SITE = { latitudeDeg: 45 + 55 / 60, longitudeDeg: 63 + 21 / 60 };
     const EARTH_MOON_SCENE = Object.freeze({
         earthRadius: 0.17,
         moonRadius: 0.045,
@@ -25,6 +27,14 @@
     const earthMoonPacingCache = new WeakMap();
     const heliocentricRouteCache = new WeakMap();
     const heliocentricTourCache = new WeakMap();
+    const trackedFlybyCache = new WeakMap();
+    const flybyCloseupCache = new WeakMap();
+    const trackedMapCache = new WeakMap();
+    const INNER_PLANET_RADII_KM = Object.freeze({ Mercury: 2439.7, Venus: 6051.8, Earth: 6371, Mars: 3389.5 });
+    const KEY_EVENT_TYPES = new Set([
+        'departure-burn', 'course-correction', 'orbit-insertion', 'gravity-assist', 'flyby',
+        'atmospheric-entry', 'landing', 'science-observation', 'loss-of-contact', 'mission-end', 'boundary-crossing'
+    ]);
     const SOLAR_MU_AU3_DAY2 = 0.0002959122082855911;
     const AU_KM = 149597870.7;
     const DAY_MS = 86400000;
@@ -78,7 +88,8 @@
         const upper = timeline[upperIndex];
         const lower = timeline[upperIndex - 1];
         const local = (shownProgress - lower.progress) / Math.max(1e-9, upper.progress - lower.progress);
-        return new Date(Date.parse(lower.date) + (Date.parse(upper.date) - Date.parse(lower.date)) * local);
+        const timeFraction = upper.easeInToEvent ? local * (2 - local) : local;
+        return new Date(Date.parse(lower.date) + (Date.parse(upper.date) - Date.parse(lower.date)) * timeFraction);
     }
 
     function orbitRadiusAtAngle(segment, angle) {
@@ -116,6 +127,18 @@
         return clamp(event?.simulationProgress ?? 0.88, 0.72, 0.96);
     }
 
+    function landingOffsetAngle(landingSite, launchSite) {
+        const toRadians = Math.PI / 180;
+        const launchLatitude = launchSite.latitudeDeg * toRadians;
+        const landingLatitude = landingSite.latitudeDeg * toRadians;
+        const longitudeDelta = (landingSite.longitudeDeg - launchSite.longitudeDeg) * toRadians;
+        const longitudeDifference = Math.atan2(Math.sin(longitudeDelta), Math.cos(longitudeDelta));
+        const haversine = Math.sin((landingLatitude - launchLatitude) / 2) ** 2
+            + Math.cos(launchLatitude) * Math.cos(landingLatitude) * Math.sin(longitudeDifference / 2) ** 2;
+        // The circular map preserves arc length and uses east as its forward direction.
+        return Math.sign(longitudeDifference || 1) * 2 * Math.asin(Math.sqrt(clamp(haversine, 0, 1)));
+    }
+
     function positionAtProgress(mission, progress) {
         const segment = orbitalSegment(mission);
         if (!segment) {
@@ -132,8 +155,11 @@
         const orbitalRadius = orbitRadiusAtAngle(segment, angle);
 
         if (shownProgress <= launchEnd) {
+            const ascent = shownProgress / launchEnd;
+            // Taper the extra climb to zero so the final tangent is the ellipse's tangent.
+            const altitudeFraction = ascent * (2 - ascent);
             const radius = EARTH_RADIUS_KM
-                + (orbitalRadius - EARTH_RADIUS_KM) * shownProgress / launchEnd;
+                + (orbitalRadius - EARTH_RADIUS_KM) * altitudeFraction;
             return positionAtAngleAndRadius(segment, angle, radius, 'launch');
         }
 
@@ -142,8 +168,33 @@
         }
 
         const descent = (shownProgress - returnStart) / (1 - returnStart);
-        const radius = EARTH_RADIUS_KM + (orbitalRadius - EARTH_RADIUS_KM) * (1 - descent);
-        return positionAtAngleAndRadius(segment, angle, radius, 'return');
+        const blend = descent * descent * (3 - 2 * descent);
+        if (orbit.returnMode === 'burn-up') {
+            const terminalRadius = EARTH_RADIUS_KM + BURN_UP_ALTITUDE_KM;
+            const radius = orbitalRadius + (terminalRadius - orbitalRadius) * blend;
+            return positionAtAngleAndRadius(segment, angle, radius, 'burn-up');
+        }
+        if (!orbit.landingSite) {
+            const radius = EARTH_RADIUS_KM + (orbitalRadius - EARTH_RADIUS_KM) * (1 - descent);
+            return positionAtAngleAndRadius(segment, angle, radius, 'return');
+        }
+        const offset = landingOffsetAngle(orbit.landingSite, BAIKONUR_LAUNCH_SITE);
+        const landingAngle = startAngle + 2 * Math.PI * Math.round(orbit.displayOrbits - offset / (2 * Math.PI)) + offset;
+        if (orbit.parachuteLanding) {
+            const startDescentAngle = startAngle + angularRate * returnStart;
+            const initialSlope = angularRate * (1 - returnStart);
+            // Match the orbital tangent at the start, then reduce horizontal motion
+            // so the final approach is mostly radial under the parachute.
+            const parachuteAngle = startDescentAngle + (landingAngle - startDescentAngle) * blend
+                + initialSlope * descent * (1 - descent) ** 2;
+            const altitude = orbitRadiusAtAngle(segment, parachuteAngle) - EARTH_RADIUS_KM;
+            const radius = EARTH_RADIUS_KM + altitude * (1 - descent ** 2);
+            return positionAtAngleAndRadius(segment, parachuteAngle, radius, 'return');
+        }
+        const descentAngle = angle + (landingAngle - startAngle - angularRate) * blend;
+        const descentOrbitRadius = orbitRadiusAtAngle(segment, descentAngle);
+        const radius = EARTH_RADIUS_KM + (descentOrbitRadius - EARTH_RADIUS_KM) * (1 - blend);
+        return positionAtAngleAndRadius(segment, descentAngle, radius, 'return');
     }
 
     function pointAround(center, radius, angle) {
@@ -168,6 +219,7 @@
     const vectorScale = (vector, scale) => ({ x: vector.x * scale, y: vector.y * scale, z: (vector.z || 0) * scale });
     const vectorAdd = (left, right) => ({ x: left.x + right.x, y: left.y + right.y, z: (left.z || 0) + (right.z || 0) });
     const vectorSubtract = (left, right) => ({ x: left.x - right.x, y: left.y - right.y, z: (left.z || 0) - (right.z || 0) });
+    const planarCross = (left, right) => left.x * right.y - left.y * right.x;
 
     function heliocentricTourSolution(mission) {
         if (heliocentricTourCache.has(mission)) return heliocentricTourCache.get(mission);
@@ -274,6 +326,207 @@
     function departureDirection(segment, craftVelocity, earthVelocity) {
         // Explicit vector for the recorded Viking 1 escape asymptote, in ECL J2000.
         return planarDirection(segment.earthEscapeDirection ?? vectorSubtract(craftVelocity, earthVelocity));
+    }
+
+    function trackedSolarFlyby(mission, segment) {
+        if (trackedFlybyCache.has(mission)) return trackedFlybyCache.get(mission);
+        const { cruiseState, departureOrbit } = segment.trackedFlyby;
+        const startDate = Date.parse(segment.startDate);
+        const encounterDate = missionDateAtProgress(mission, segment.encounterProgress).getTime();
+        const flightDays = (encounterDate - startDate) / DAY_MS;
+        const cruiseEpoch = (Date.parse(cruiseState.date) - startDate) / DAY_MS;
+        const cruise = days => propagateSolarState(cruiseState.position, cruiseState.velocity, days - cruiseEpoch);
+        const planet = heliocentricBodyPosition(mission, segment.targetBody, segment.encounterProgress);
+        const planetVelocity = bodyVelocityAtProgress(mission, segment.targetBody, segment.encounterProgress);
+        const planetTangent = planarDirection({ x: -planet.y, y: planet.x });
+        const radial = planarDirection(planet);
+        const planeSlope = planet.z / Math.hypot(planet.x, planet.y);
+        const planetRadial = normalizedVector({ ...radial, z: planeSlope });
+        // Approximate the plane of the outgoing orbit from the final ranges.
+        const tiltedTangent = { ...planetTangent, z: departureOrbit.tangentSlope };
+        const outgoingTangent = normalizedVector(vectorSubtract(tiltedTangent,
+            vectorScale(planetRadial, vectorDot(tiltedTangent, planetRadial))));
+        const meanMotion = 2 * Math.PI / departureOrbit.periodDays;
+        const semiMajor = Math.cbrt(SOLAR_MU_AU3_DAY2 / meanMotion ** 2);
+        const eccentricity = 1 - departureOrbit.perihelionKm / AU_KM / semiMajor;
+        const perihelionDays = (Date.parse(departureOrbit.perihelionDate) - encounterDate) / DAY_MS;
+        const ellipse = days => {
+            const meanAnomaly = (days - perihelionDays) * meanMotion;
+            let anomaly = meanAnomaly;
+            for (let iteration = 0; iteration < 8; iteration += 1) {
+                anomaly -= (anomaly - eccentricity * Math.sin(anomaly) - meanAnomaly)
+                    / (1 - eccentricity * Math.cos(anomaly));
+            }
+            return {
+                radius: semiMajor * (1 - eccentricity * Math.cos(anomaly)),
+                angle: Math.atan2(Math.sqrt(1 - eccentricity ** 2) * Math.sin(anomaly), Math.cos(anomaly) - eccentricity)
+            };
+        };
+        const encounterAngle = ellipse(0).angle;
+        const outgoing = days => {
+            const { radius, angle } = ellipse(days);
+            return vectorAdd(vectorScale(planetRadial, radius * Math.cos(angle - encounterAngle)),
+                vectorScale(outgoingTangent, radius * Math.sin(angle - encounterAngle)));
+        };
+        const inboundVelocity = velocityOf(cruise, flightDays);
+        const outboundVelocity = velocityOf(outgoing, 0);
+        const relativeVelocity = vectorSubtract(vectorScale(vectorAdd(inboundVelocity, outboundVelocity), .5), planetVelocity);
+        let normal = planarDirection({ x: -relativeVelocity.y, y: relativeVelocity.x });
+        if (vectorDot(normal, planet) > 0) normal = vectorScale(normal, -1);
+        const encounterRadius = (segment.closestApproachKm + segment.targetRadiusKm) / AU_KM;
+        const encounter = vectorAdd(planet, vectorScale(normal, encounterRadius));
+        const encounterVelocity = vectorSubtract(vectorAdd(planetVelocity, relativeVelocity),
+            vectorScale(normal, vectorDot(relativeVelocity, normal)));
+        const earth = heliocentricBodyPosition(mission, segment.originBody, 0);
+        const earthVelocity = bodyVelocityAtProgress(mission, segment.originBody, 0);
+        const escape = departureDirection(segment, velocityOf(cruise, 0), earthVelocity);
+        const start = vectorAdd(earth, vectorScale(escape, segment.presentationOriginOffsetAu));
+        const startOffset = vectorSubtract(start, cruise(0));
+        const incomingOffset = vectorSubtract(encounter, cruise(flightDays));
+        const outgoingOffset = vectorSubtract(encounter, outgoing(0));
+        const incomingTangent = vectorSubtract(inboundVelocity, encounterVelocity);
+        const outgoingVelocityCorrection = vectorSubtract(encounterVelocity, outboundVelocity);
+        const zero = { x: 0, y: 0, z: 0 };
+
+        // Blend the solar conics onto the measured encounter with a shared
+        // tangent. The separate close-up applies the presentation scale.
+        const at = date => {
+            const days = (date - encounterDate) / DAY_MS;
+            if (days >= 0) {
+                return vectorAdd(outgoing(days), endpointOffset(outgoingOffset, outgoingVelocityCorrection,
+                    Math.min(days, 10), 10));
+            }
+            const elapsed = Math.max(0, days + flightDays);
+            const startCorrection = endpointOffset(startOffset, zero, Math.min(elapsed, 15), 15);
+            const approachCorrection = endpointOffset(incomingOffset, incomingTangent,
+                Math.min(-days, 10), 10);
+            return vectorAdd(cruise(elapsed), vectorAdd(startCorrection, approachCorrection));
+        };
+        trackedFlybyCache.set(mission, at);
+        return at;
+    }
+
+    function innerPlanetDisplayRadius(body, pixelsPerAu, kmPerAu) {
+        return INNER_PLANET_RADII_KM[body] / kmPerAu * pixelsPerAu;
+    }
+
+    function approachMarkerScale(distancePx, planetRadiusPx) {
+        const near = Math.max(16, 8 * planetRadiusPx);
+        const blend = clamp((distancePx - near) / near, 0, 1);
+        const cruising = blend * blend * (3 - 2 * blend);
+        const compact = Math.min(.85, planetRadiusPx * .55 / 5.5);
+        return compact + (1 - compact) * cruising;
+    }
+
+    function approachAnnotation(mission, progress, position, nearMoon = false) {
+        const segment = heliocentricTransferSegment(mission);
+        if (segment) {
+            const encounter = segment.encounters?.find(item => Math.abs(progress - item.progress) <= .025);
+            if (encounter) return { body: encounter.body, label: 'Пролёт', altitudeKm: encounter.closestApproachKm };
+            const body = segment.targetBody;
+            if (segment.trackedFlyby && Math.abs(progress - segment.encounterProgress) <= .025) {
+                return { body, label: 'Пролёт', altitudeKm: segment.closestApproachKm };
+            }
+            if (position.phase === 'planetary-orbit') {
+                const insertion = progress < segment.encounterProgress + .018;
+                return insertion ? { body, label: 'Выход на орбиту', altitudeKm: segment.closestApproachKm }
+                    : { body, label: 'На орбите' };
+            }
+            if (position.phase === 'atmospheric-entry') return { body, label: 'Спуск в атмосфере' };
+            if (position.phase === 'planetary-surface') return { body, label: 'На поверхности' };
+            if (segment.arrivalMode !== 'flyby' && progress >= segment.encounterProgress - .07
+                && progress < segment.encounterProgress) return { body, label: 'Сближение' };
+            return null;
+        }
+
+        switch (position.phase) {
+            case 'moon-flyby': return { body: 'Moon', label: 'Пролёт' };
+            case 'moon-orbit': return { body: 'Moon', label: 'На орбите' };
+            case 'moon-descent': return { body: 'Moon', label: 'Спуск к поверхности' };
+            case 'moon-surface': return { body: 'Moon', label: 'На поверхности' };
+            case 'moon-impact': return { body: 'Moon', label: 'Столкновение' };
+            case 'translunar': {
+                if (!nearMoon) return null;
+                const impact = progress >= 1 && mission.events.some(event => event.id === 'impact');
+                return { body: 'Moon', label: impact ? 'Столкновение' : 'Сближение' };
+            }
+            case 'earth-entry': return { body: 'Earth', label: progress < 1 ? 'Вход в атмосферу' : 'Приводнение' };
+            case 'burn-up': return { body: 'Earth', label: progress < 1 ? 'Сгорание в атмосфере' : 'Спутник сгорел в атмосфере' };
+            case 'return': return { body: 'Earth', label: progress < 1 ? 'Возвращение' : 'Посадка' };
+            default: return null;
+        }
+    }
+
+    function heliocentricDisplayPosition(mission, progress) {
+        const segment = heliocentricTransferSegment(mission);
+        const craft = positionAtProgress(mission, progress);
+        if (!segment?.trackedFlyby) return craft;
+        if (!trackedMapCache.has(mission)) {
+            const physicalRadius = (segment.closestApproachKm + segment.targetRadiusKm) / AU_KM;
+            trackedMapCache.set(mission, {
+                normal: planarDirection(flybyCloseup(mission, segment.encounterProgress).closest),
+                date: missionDateAtProgress(mission, segment.encounterProgress).getTime(),
+                physicalRadius,
+                addedRadius: segment.presentationClosestApproachAu - physicalRadius
+            });
+        }
+        const map = trackedMapCache.get(mission);
+        const days = (missionDateAtProgress(mission, progress) - map.date) / DAY_MS;
+        const approach = clamp(1 + days / 72, 0, 1);
+        const blend = approach ** 2 * (3 - 2 * approach);
+        if (blend === 0) return craft;
+        const planet = heliocentricBodyPosition(mission, segment.targetBody, progress);
+        const offset = vectorSubtract(craft, planet);
+        const radius = Math.hypot(offset.x, offset.y);
+        // Blend towards the encounter normal while scaling the range separately.
+        // This keeps the schematic closest approach at the physical flyby time.
+        const addedRadius = map.addedRadius * blend;
+        const direction = planarDirection(vectorAdd(offset, vectorScale(map.normal, addedRadius)));
+        const displayRadius = Math.hypot(radius, Math.sqrt(addedRadius * (addedRadius + 2 * map.physicalRadius)));
+        return { ...craft, x: planet.x + direction.x * displayRadius, y: planet.y + direction.y * displayRadius };
+    }
+
+    function heliocentricKeyEvent(mission, progress) {
+        const segment = heliocentricTransferSegment(mission);
+        if (!segment) return null;
+        const events = mission.events.filter(event => KEY_EVENT_TYPES.has(event.type)
+            && Number.isFinite(event.simulationProgress));
+        const event = events.reduce((closest, candidate) => {
+            const distance = Math.abs(candidate.simulationProgress - progress);
+            return distance <= .035 && (!closest
+                || distance < Math.abs(closest.simulationProgress - progress)) ? candidate : closest;
+        }, null);
+        return event;
+    }
+
+    function flybyCloseup(mission, progress = heliocentricTransferSegment(mission)?.encounterProgress) {
+        const segment = heliocentricTransferSegment(mission);
+        const encounter = segment?.encounters?.find(item => item.progress === progress);
+        const tracked = segment?.trackedFlyby && progress === segment.encounterProgress;
+        if (!tracked && !encounter) return null;
+        if (!flybyCloseupCache.has(mission)) flybyCloseupCache.set(mission, new Map());
+        const cache = flybyCloseupCache.get(mission);
+        if (cache.has(progress)) return cache.get(progress);
+        const date = missionDateAtProgress(mission, progress).getTime();
+        const points = tracked
+            ? Array.from({ length: 49 }, (_, index) => {
+                const at = date + (index - 24) * 5 * 60000;
+                const equatorial = Astronomy.HelioVector(Astronomy.Body[segment.targetBody], new Date(at));
+                const planet = Astronomy.RotateVector(EQJ_TO_ECL, equatorial);
+                return vectorScale(vectorSubtract(trackedSolarFlyby(mission, segment)(at), planet), AU_KM);
+            })
+            : Array.from({ length: 49 }, (_, index) => {
+                const at = progress + (index - 24) * .00025;
+                return vectorScale(vectorSubtract(positionAtProgress(mission, at),
+                    heliocentricBodyPosition(mission, encounter.body, at)), segment.presentationKmPerAu);
+            });
+        const closeup = {
+            points, closest: points[24],
+            radiusKm: encounter?.radiusKm ?? segment.targetRadiusKm,
+            altitudeKm: encounter?.closestApproachKm ?? segment.closestApproachKm
+        };
+        cache.set(progress, closeup);
+        return closeup;
     }
 
     function stumpffC(z) {
@@ -398,6 +651,7 @@
             : sunward;
         const earthVelocity = bodyVelocityAtProgress(mission, segment.originBody || 'Earth', 0);
         const targetVelocity = bodyVelocityAtProgress(mission, segment.targetBody, segment.encounterProgress);
+        const orbitDirection = segment.targetOperation?.direction;
         const screenTangent = normalizedVector({ x: -sunward.y, y: sunward.x, z: 0 });
         const routeAtDirection = direction => {
             const arrival = vectorAdd(
@@ -415,11 +669,16 @@
                 initialVelocity = lambertInitialVelocity(start, arrival, durationDays);
             }
             const at = days => propagateSolarState(start, initialVelocity, days);
-            const relativeVelocity = vectorSubtract(velocityOf(at, durationDays), targetVelocity);
+            const arrivalVelocity = velocityOf(at, durationDays);
+            const relativeVelocity = vectorSubtract(arrivalVelocity, targetVelocity);
+            // With a prescribed orbit direction, select a tangent to the
+            // solar arc displayed on the map before switching to the local orbit.
+            const joinVelocity = orbitDirection ? arrivalVelocity : relativeVelocity;
             return {
                 start, arrival, initialVelocity,
                 relativeVelocity,
-                radialRate: vectorDot(direction, relativeVelocity)
+                radialRate: vectorDot(direction, joinVelocity),
+                alongOrbit: !orbitDirection || planarCross(direction, joinVelocity) * orbitDirection > 0
             };
         };
         const routeAtAngle = angle => routeAtDirection(normalizedVector(vectorAdd(
@@ -465,13 +724,15 @@
         }
         let bracket = null;
         for (let index = 1; index < samples.length; index += 1) {
-            if (samples[index - 1].route.radialRate * samples[index].route.radialRate <= 0) {
+            if (samples[index - 1].route.alongOrbit && samples[index].route.alongOrbit
+                && samples[index - 1].route.radialRate * samples[index].route.radialRate <= 0) {
                 const candidate = [samples[index - 1], samples[index]];
                 if (!bracket || Math.abs(candidate[0].angle + candidate[1].angle)
                     < Math.abs(bracket[0].angle + bracket[1].angle)) bracket = candidate;
             }
         }
-        let route = samples.reduce((best, sample) => (
+        const candidates = samples.filter(sample => sample.route.alongOrbit);
+        let route = (candidates.length ? candidates : samples).reduce((best, sample) => (
             Math.abs(sample.route.radialRate) < Math.abs(best.route.radialRate) ? sample : best
         )).route;
         if (bracket) {
@@ -515,61 +776,21 @@
             };
         }
         const encounterProgress = segment.encounterProgress;
-        const route = heliocentricRouteSolution(mission);
         const shownDateMs = missionDateAtProgress(mission, shownProgress).getTime();
+        if (segment.trackedFlyby) {
+            return {
+                ...trackedSolarFlyby(mission, segment)(shownDateMs),
+                phase: shownProgress < encounterProgress ? 'interplanetary-cruise'
+                    : shownProgress <= encounterProgress + (1 - encounterProgress) * .18 ? 'planetary-flyby' : 'post-flyby'
+            };
+        }
+        const route = heliocentricRouteSolution(mission);
         const elapsedDays = Math.max(0, (shownDateMs - route.departureDateMs) / 86400000);
         const local = (shownProgress - encounterProgress) / (1 - encounterProgress);
-        if (segment.arrivalMode === 'orbit-landing' && shownProgress >= encounterProgress) {
-            const operation = segment.targetOperation;
+        const orbitOffset = targetOperationOffset(mission, shownProgress);
+        if (orbitOffset) {
             const target = heliocentricBodyPosition(mission, segment.targetBody, shownProgress);
-            const startAngle = Math.atan2(route.arrivalDirection.y, route.arrivalDirection.x);
-            const orbitEnd = Math.max(encounterProgress + 1e-6, operation.descentStartProgress);
-            const landingProgress = Math.max(orbitEnd + 1e-6, operation.landingProgress);
-            const naturalDirection = Math.sign(
-                route.arrivalDirection.x * route.arrivalRelativeVelocity.y
-                - route.arrivalDirection.y * route.arrivalRelativeVelocity.x
-            ) || 1;
-            const direction = operation.direction || naturalDirection;
-            const periapsisRadiusKm = segment.targetRadiusKm + operation.periapsisKm;
-            const apoapsisRadiusKm = segment.targetRadiusKm + operation.apoapsisKm;
-            const orbitLocal = clamp((shownProgress - encounterProgress) / (orbitEnd - encounterProgress), 0, 1);
-            const orbitAngle = startAngle + direction * Math.PI * 2 * operation.displayTurns * orbitLocal;
-            const orbitAnomaly = orbitAngle - startAngle;
-            const scoutApoapsisKm = segment.targetRadiusKm + (operation.scoutApoapsisKm ?? operation.apoapsisKm);
-            const currentApoapsisKm = Math.abs(orbitAnomaly) <= 2 * Math.PI ? apoapsisRadiusKm : scoutApoapsisKm;
-            const orbitRadiusKm = ellipticRadius(periapsisRadiusKm, currentApoapsisKm, orbitAnomaly);
-            if (shownProgress < orbitEnd) {
-                return {
-                    x: target.x + Math.cos(orbitAngle) * orbitRadiusKm / segment.presentationKmPerAu,
-                    y: target.y + Math.sin(orbitAngle) * orbitRadiusKm / segment.presentationKmPerAu,
-                    z: target.z,
-                    phase: 'planetary-orbit'
-                };
-            }
-            const descentLocal = clamp((shownProgress - orbitEnd) / (landingProgress - orbitEnd), 0, 1);
-            const descentStartAngle = startAngle + direction * Math.PI * 2 * operation.displayTurns;
-            const descentAngle = descentStartAngle + direction * Math.PI * 2
-                * (operation.descentTurns || .12) * descentLocal;
-            const descentStartRadiusKm = orbitRadiusKm;
-            const eased = descentLocal * descentLocal * (3 - 2 * descentLocal);
-            const descentRadiusKm = descentStartRadiusKm
-                + (segment.targetRadiusKm - descentStartRadiusKm) * eased;
-            if (shownProgress < landingProgress) {
-                return {
-                    x: target.x + Math.cos(descentAngle) * descentRadiusKm / segment.presentationKmPerAu,
-                    y: target.y + Math.sin(descentAngle) * descentRadiusKm / segment.presentationKmPerAu,
-                    z: target.z,
-                    phase: 'atmospheric-entry'
-                };
-            }
-            const landingAngle = descentStartAngle + direction * Math.PI * 2
-                * (operation.descentTurns || .12);
-            return {
-                x: target.x + Math.cos(landingAngle) * segment.targetRadiusKm / segment.presentationKmPerAu,
-                y: target.y + Math.sin(landingAngle) * segment.targetRadiusKm / segment.presentationKmPerAu,
-                z: target.z,
-                phase: 'planetary-surface'
-            };
+            return { ...vectorAdd(target, orbitOffset), phase: orbitOffset.phase };
         }
         if (segment.arrivalMode === 'landing' && shownProgress >= encounterProgress) {
             const target = heliocentricBodyPosition(mission, segment.targetBody, shownProgress);
@@ -587,6 +808,42 @@
         };
     }
 
+    function targetOperationOffset(mission, progress) {
+        const segment = heliocentricTransferSegment(mission);
+        const operation = segment?.targetOperation;
+        if (!operation || progress < segment.encounterProgress) return null;
+        const encounterProgress = segment.encounterProgress;
+        const shownProgress = clamp(progress, encounterProgress, 1);
+        const route = heliocentricRouteSolution(mission);
+        const startAngle = Math.atan2(route.arrivalDirection.y, route.arrivalDirection.x);
+        const orbitEnd = Math.max(encounterProgress + 1e-6, operation.descentStartProgress);
+        const landingProgress = Math.max(orbitEnd + 1e-6, operation.landingProgress);
+        const naturalDirection = Math.sign(planarCross(route.arrivalDirection, route.arrivalRelativeVelocity)) || 1;
+        const direction = operation.direction || naturalDirection;
+        const periapsisRadiusKm = segment.targetRadiusKm + operation.periapsisKm;
+        const apoapsisRadiusKm = segment.targetRadiusKm + operation.apoapsisKm;
+        const orbitLocal = clamp((shownProgress - encounterProgress) / (orbitEnd - encounterProgress), 0, 1);
+        const orbitAnomaly = direction * Math.PI * 2 * operation.displayTurns * orbitLocal;
+        const orbitAngle = startAngle + orbitAnomaly;
+        const scoutApoapsisKm = segment.targetRadiusKm + (operation.scoutApoapsisKm ?? operation.apoapsisKm);
+        const currentApoapsisKm = Math.abs(orbitAnomaly) <= 2 * Math.PI ? apoapsisRadiusKm : scoutApoapsisKm;
+        const orbitRadiusKm = ellipticRadius(periapsisRadiusKm, currentApoapsisKm, orbitAnomaly);
+        if (shownProgress < orbitEnd) {
+            return { ...pointAround({ x: 0, y: 0, z: 0 }, orbitRadiusKm / segment.presentationKmPerAu, orbitAngle),
+                phase: 'planetary-orbit' };
+        }
+        const descentLocal = clamp((shownProgress - orbitEnd) / (landingProgress - orbitEnd), 0, 1);
+        const descentStartAngle = startAngle + direction * Math.PI * 2 * operation.displayTurns;
+        const descentAngle = descentStartAngle + direction * Math.PI * 2
+            * (operation.descentTurns || .12) * descentLocal;
+        const eased = descentLocal * descentLocal * (3 - 2 * descentLocal);
+        const descentRadiusKm = orbitRadiusKm + (segment.targetRadiusKm - orbitRadiusKm) * eased;
+        return {
+            ...pointAround({ x: 0, y: 0, z: 0 }, descentRadiusKm / segment.presentationKmPerAu, descentAngle),
+            phase: shownProgress < landingProgress ? 'atmospheric-entry' : 'planetary-surface'
+        };
+    }
+
     function heliocentricPositionAtProgress(mission, progress) {
         const point = heliocentricRawPosition(mission, progress);
         return point && Object.freeze(point);
@@ -597,50 +854,77 @@
         return periapsis * (1 + eccentricity) / (1 + eccentricity * Math.cos(anomaly));
     }
 
-    function secondaryOrbiterAtProgress(mission, progress) {
+    function secondaryOrbiterOffsetAtProgress(mission, progress) {
         const segment = heliocentricTransferSegment(mission);
         const orbiter = segment?.secondaryOrbiter;
-        if (!orbiter || progress < orbiter.separationProgress || progress > orbiter.endProgress) return null;
-        const shownProgress = progress;
-        const target = heliocentricBodyPosition(mission, segment.targetBody, shownProgress);
+        if (!orbiter || progress < orbiter.separationProgress
+            || (!segment.freezeAfterLanding && progress > orbiter.endProgress)) return null;
         const route = heliocentricRouteSolution(mission);
-        const direction = Math.sign(route.arrivalDirection.x * route.arrivalRelativeVelocity.y
-            - route.arrivalDirection.y * route.arrivalRelativeVelocity.x) || 1;
+        const direction = segment.targetOperation?.direction
+            || Math.sign(planarCross(route.arrivalDirection, route.arrivalRelativeVelocity)) || 1;
         const angle = Math.atan2(route.arrivalDirection.y, route.arrivalDirection.x);
         const startAngle = angle + (segment.targetOperation?.displayTurns
             ?? orbiter.periapsisOffsetTurns) * 2 * Math.PI * direction;
         const periapsis = segment.targetRadiusKm + orbiter.periapsisKm;
         const apoapsis = segment.targetRadiusKm + orbiter.apoapsisKm;
         const orbitStart = orbiter.insertionProgress ?? orbiter.separationProgress;
-        if (shownProgress < orbitStart) {
+        if (progress < orbitStart) {
             const separation = vectorSubtract(positionAtProgress(mission, orbiter.separationProgress),
                 heliocentricBodyPosition(mission, segment.targetBody, orbiter.separationProgress));
             const insertion = pointAround({ x: 0, y: 0 }, periapsis / segment.presentationKmPerAu, startAngle);
             const tangent = orbitTangent(startAngle, direction);
             const distance = vectorLength(vectorSubtract(insertion, separation));
-            const local = (shownProgress - orbiter.separationProgress) / (orbitStart - orbiter.separationProgress);
+            const local = (progress - orbiter.separationProgress) / (orbitStart - orbiter.separationProgress);
             const point = cubicPoint(separation, vectorScale(separation, .78),
                 vectorSubtract(insertion, vectorScale(tangent, distance * .25)), insertion, local);
-            return { ...vectorAdd(target, point), phase: 'orbiter-approach' };
+            return { ...point, phase: 'orbiter-approach' };
         }
-        const local = (shownProgress - orbitStart) / (orbiter.endProgress - orbitStart);
+        const local = (progress - orbitStart) / (orbiter.endProgress - orbitStart);
         const anomaly = local * orbiter.displayTurns * 2 * Math.PI * direction;
         const radius = ellipticRadius(periapsis, apoapsis, anomaly) / segment.presentationKmPerAu;
-        const point = pointAround(target, radius, startAngle + anomaly);
-        return { ...point, z: target.z, phase: 'planetary-orbit' };
+        const point = pointAround({ x: 0, y: 0 }, radius, startAngle + anomaly);
+        return { ...point, z: 0, phase: 'planetary-orbit' };
+    }
+
+    function secondaryOrbiterAtProgress(mission, progress) {
+        const offset = secondaryOrbiterOffsetAtProgress(mission, progress);
+        if (!offset) return null;
+        const targetBody = heliocentricTransferSegment(mission).targetBody;
+        const target = heliocentricBodyPosition(mission, targetBody, visualProgressAtProgress(mission, progress));
+        return { ...vectorAdd(target, offset), phase: offset.phase };
+    }
+
+    function secondaryOrbiterTrail(mission, progress) {
+        const orbiter = heliocentricTransferSegment(mission)?.secondaryOrbiter;
+        // Show a separate trail when the orbiter has its own approach leg.
+        if (!orbiter?.insertionProgress || progress <= orbiter.separationProgress) return [];
+        const end = Math.min(progress, orbiter.endProgress);
+        const start = orbiter.separationProgress;
+        const count = Math.ceil((end - start) * 640);
+        const samples = Array.from({ length: count }, (_, index) => start + (end - start) * index / count);
+        if (orbiter.insertionProgress < end) samples.push(orbiter.insertionProgress);
+        samples.sort((left, right) => left - right);
+        samples.push(end);
+        return samples.map(sample => secondaryOrbiterOffsetAtProgress(mission, sample));
     }
 
     function heliocentricCameraState(mission, progress, manualZoom = 1) {
         const segment = heliocentricTransferSegment(mission);
         if (!segment) return null;
         const shownProgress = clamp(progress, 0, 1);
-        const craft = heliocentricPositionAtProgress(mission, shownProgress);
+        let craft = heliocentricDisplayPosition(mission, shownProgress);
         const earth = heliocentricBodyPosition(mission, segment.originBody || 'Earth', shownProgress);
         const smoothstep = value => {
             const normalized = clamp(value, 0, 1);
             return normalized * normalized * (3 - 2 * normalized);
         };
         const firstEncounter = segment.encounters?.[0]?.progress ?? segment.encounterProgress;
+        if (segment.targetOperation && shownProgress >= firstEncounter) {
+            const target = heliocentricBodyPosition(mission, segment.targetBody, shownProgress);
+            const insertionOffset = targetOperationOffset(mission, firstEncounter);
+            const centering = smoothstep((shownProgress - firstEncounter) / .025);
+            craft = vectorAdd(target, vectorScale(insertionOffset, 1 - centering));
+        }
         const followProgress = smoothstep(shownProgress / Math.min(.27, firstEncounter * .75));
         const zoomOut = smoothstep(shownProgress / Math.min(.36, firstEncounter));
         return Object.freeze({
@@ -651,6 +935,12 @@
             zoom: (6 - zoomOut * 3) * clamp(manualZoom, .5, 1.8),
             followProgress
         });
+    }
+
+    function visualProgressAtProgress(mission, progress) {
+        const segment = heliocentricTransferSegment(mission);
+        const end = segment?.freezeAfterLanding ? segment.targetOperation.landingProgress : 1;
+        return clamp(progress, 0, end);
     }
 
     function phaseAngle(segment, phase, localProgress) {
@@ -806,9 +1096,13 @@
     function transferPoint(mission, phase, localProgress) {
         const segment = earthMoonSegment(mission);
         const outbound = phase.type === 'translunar';
-        const earthAngle = (phase.earthAngleDeg ?? 0) * Math.PI / 180;
+        const splashdown = !outbound && segment.splashdown;
+        const earthAngle = splashdown
+            ? phaseAngle(segment, segment.phases[0], 0) + landingOffsetAngle(splashdown.site, splashdown.launchSite)
+            : (phase.earthAngleDeg ?? 0) * Math.PI / 180;
         const moonAngle = lunarReferenceAngle(mission) + (phase.moonAngleDeg ?? 180) * Math.PI / 180;
-        const earthRadius = phase.earthRadius ?? EARTH_MOON_SCENE.earthOrbitRadius;
+        const earthRadius = splashdown ? EARTH_MOON_SCENE.earthRadius
+            : phase.earthRadius ?? EARTH_MOON_SCENE.earthOrbitRadius;
         const moonRadius = phase.moonRadius ?? EARTH_MOON_SCENE.moonOrbitRadius;
         const earthPoint = pointAround({ x: 0, y: 0 }, earthRadius, earthAngle);
         const moonProgress = outbound ? phase.endProgress : phase.startProgress;
@@ -838,7 +1132,8 @@
                     x: moonPositionAtProgress(mission, moonProgress).x - moonPoint.x,
                     y: moonPositionAtProgress(mission, moonProgress).y - moonPoint.y
                 })
-                : normalized(orbitTangent(endAngle, phase.arrivalDirection ?? 1));
+                : splashdown ? normalized(vectorScale(earthPoint, -1))
+                    : normalized(orbitTangent(endAngle, phase.arrivalDirection ?? 1));
         const chord = Math.hypot(end.x - start.x, end.y - start.y);
         const handle = chord * (phase.handleScale ?? 0.32);
         const control1 = {
@@ -884,6 +1179,16 @@
         );
         const isLunarPhase = phase.type.startsWith('moon-');
         const angle = phaseAngle(segment, phase, localProgress) + (isLunarPhase ? lunarReferenceAngle(mission) : 0);
+        if (segment.splashdown && (phase.type === 'transearth' || phase.type === 'earth-entry')) {
+            const returnLeg = segment.phases.at(-2);
+            // Both phases follow one curve. The entry boundary only changes
+            // the phase shown on the map.
+            const entryFraction = .92;
+            const pathProgress = phase === returnLeg
+                ? entryFraction * localProgress
+                : entryFraction + (1 - entryFraction) * localProgress;
+            return Object.freeze({ ...transferPoint(mission, returnLeg, pathProgress), phase: phase.type });
+        }
         let point;
         if (phase.type === 'earth-launch') {
             const targetRadius = phase.radius ?? EARTH_MOON_SCENE.earthOrbitRadius;
@@ -907,9 +1212,11 @@
             point = pointAround(moonPositionAtProgress(mission, shownProgress), baseRadius + flybyBulge, angle);
         } else if (phase.type === 'moon-descent') {
             const startRadius = phase.radius ?? EARTH_MOON_SCENE.moonOrbitRadius;
+            const descentExponent = phase.descentExponent;
             const eased = phase.radialDescent
                 ? localProgress
-                : localProgress * localProgress * (3 - 2 * localProgress);
+                : descentExponent ? localProgress ** descentExponent
+                    : localProgress * localProgress * (3 - 2 * localProgress);
             const radius = startRadius + (EARTH_MOON_SCENE.moonRadius - startRadius) * eased;
             point = pointAround(moonPositionAtProgress(mission, shownProgress), radius, angle);
         } else if (phase.type === 'moon-ascent') {
@@ -1015,16 +1322,19 @@
                 activePath = [positionAtProgress(mission, phase.startProgress)];
                 paths.push(activePath);
             }
+            const duration = phase.endProgress - phase.startProgress;
             const sampleCount = Math.max(
                 1,
-                Math.ceil(maximumSampleCount * (endProgress - phase.startProgress))
+                Math.ceil(maximumSampleCount * duration)
             );
-            for (let index = 1; index <= sampleCount; index += 1) {
-                const localProgress = index / sampleCount;
-                const sampleProgress = phase.startProgress
-                    + (endProgress - phase.startProgress) * localProgress;
+            // Earlier samples stay fixed as the phase advances. Only the
+            // last point follows the spacecraft between samples.
+            for (let index = 1; index < sampleCount; index += 1) {
+                const sampleProgress = phase.startProgress + duration * index / sampleCount;
+                if (sampleProgress >= endProgress) break;
                 activePath.push(positionAtProgress(mission, sampleProgress));
             }
+            activePath.push(positionAtProgress(mission, endProgress));
         });
         return paths.filter(path => path.length > 1);
     }
@@ -1070,8 +1380,12 @@
         EARTH_RADIUS_KM, EARTH_MOON_SCENE, ACCURACY_LABELS, orbitalSegment, earthMoonSegment,
         heliocentricTransferSegment, primarySegment,
         presentationDurationSeconds, missionDateAtProgress, positionAtProgress, orbitPath, traveledPath, traveledPathSegments,
+        MOON_MEAN_RADIUS_KM,
         currentEvent, currentEventAtProgress,
-        moonPositionAtProgress, heliocentricBodyPosition, heliocentricCameraState, secondaryOrbiterAtProgress,
+        moonPositionAtProgress, heliocentricBodyPosition, heliocentricCameraState, secondaryOrbiterAtProgress, flybyCloseup,
+        heliocentricDisplayPosition, heliocentricKeyEvent, innerPlanetDisplayRadius, approachMarkerScale, approachAnnotation,
+        secondaryOrbiterTrail,
+        targetOperationOffset, visualProgressAtProgress,
         presentationProgressAtElapsed, elapsedFractionAtPresentationProgress,
         formatUtcDateTime, outcomeLabel
     });

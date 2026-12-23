@@ -153,7 +153,9 @@ test('каталог миссий доступен с карты и блокир
         assert.ok(html.includes(`src/${script}.js?v=${version}"`));
     }
     assert.match(html, /updateMissionStory\(elapsedFraction\)/);
-    assert.match(html, /src\/ui\/mission-simulation\.css\?v=0\.4\.2/);
+    assert.match(html, /src\/ui\/mission-simulation\.css\?v=0\.4\.6/);
+    assert.match(missionSimulationCss, /#mission-story-panel \{[^}]*bottom:78px;[^}]*margin-inline:auto/);
+    assert.doesNotMatch(html, /story-below-map/);
     assert.match(html, /src\/ui\/mission-catalog\.css\?v=0\.1\.3/);
     assert.match(html, /const MISSION_VEHICLE_ASSET_VERSION = '0\.5\.0'/);
     assert.match(html, /panel\.dataset\.missionId = mission\.id/);
@@ -171,18 +173,23 @@ test('каталог миссий доступен с карты и блокир
     assert.match(html, /id="mission-story-panel"[\s\S]*?id="mission-complete"/);
     assert.match(html, /missionSimulationComplete\) button\.textContent = '▶ Старт заново'/);
     assert.match(html, /if \(missionSimulationComplete\) \{[\s\S]*?restartMissionSimulation\(\)/);
-    assert.match(missionSimulationCss, /#mission-story-panel\.complete #mission-story-viewport \{ display:none; \}/);
+    assert.match(missionSimulationCss, /#mission-story-panel\.complete #mission-story-content \{ display:none; \}/);
     assert.match(missionSimulationCss, /#mission-complete \{[\s\S]*?display:none; flex:1/);
     assert.doesNotMatch(missionSimulationCss, /#mission-complete \{[\s\S]*?inset:0/);
     assert.match(missionSimulationCss, /#mission-story-panel\.complete #mission-story-heading \{ padding-left:24px; \}/);
-    assert.match(html, /function drawHeliocentricMission\(progress, timestamp\)/);
+    assert.match(html, /function drawHeliocentricMission\(progress, timestamp, storyProgress\)/);
+    assert.match(html, /secondaryOrbiterAtProgress\(activeMission, storyProgress\)/);
     assert.match(html, /missionSimulationApi\.heliocentricCameraState/);
     assert.match(html, /missionManualZoom = Math\.max\(\.5, Math\.min\(1\.8/);
     assert.doesNotMatch(html, /mission-zoom-hint/);
     assert.doesNotMatch(html, /mission-accuracy/);
     assert.match(html, /flightEnd \* index \/ pathSampleCount/);
     assert.match(html, /pathProgresses\.push\(knot\.progress\)/);
-    assert.match(html, /screenPoint\(\s*missionSimulationApi\.positionAtProgress\(activeMission, pathProgress\)/);
+    assert.match(html, /appendFlightPath\(pathProgresses\)/);
+    assert.match(html, /missionSimulationApi\.targetOperationOffset\(activeMission, sample\)/);
+    assert.match(html, /id="mission-story-content"[\s\S]*?id="mission-events"[\s\S]*?id="mission-story-viewport"/);
+    assert.match(missionSimulationCss, /#mission-events \{[\s\S]*?flex:0 0 25%/);
+    assert.doesNotMatch(html, /drawInterplanetaryEvent/);
     assert.doesNotMatch(html, /flybyDisplayPoint/);
     assert.doesNotMatch(html, /departurePointAtProgress/);
     assert.doesNotMatch(html, /heliocentricDepartureDisplay/);

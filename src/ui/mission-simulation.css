@@ -15,7 +15,8 @@
 #mission-simulation-name { overflow:hidden; font-size:17px; font-weight:650; text-overflow:ellipsis; white-space:nowrap; }
 #mission-simulation-date { margin-top:2px; color:rgba(190,207,255,.58); font-size:11px; font-variant-numeric:tabular-nums; }
 #mission-story-panel {
-  position:absolute; z-index:2; top:88px; right:16px; bottom:102px; width:min(360px,34vw);
+  position:absolute; z-index:2; right:10px; bottom:78px; left:10px;
+  max-width:760px; height:min(218px,31vh); margin-inline:auto;
   display:flex; flex-direction:column; overflow:hidden; border:1px solid rgba(129,163,255,.18);
   border-radius:17px; background:linear-gradient(180deg,rgba(5,13,36,.9),rgba(2,8,24,.78));
   box-shadow:0 18px 70px #0007; backdrop-filter:blur(16px);
@@ -24,11 +25,27 @@
   position:relative; z-index:2; padding:13px 16px 11px; border-bottom:1px solid rgba(135,165,255,.12);
   color:#91b3ff; font-size:10px; font-weight:700; letter-spacing:.12em; text-transform:uppercase;
 }
+#mission-story-content { display:flex; flex:1; min-height:0; }
+#mission-events { display:none; }
+#mission-simulation.interplanetary #mission-story-panel {
+  height:min(218px,36vh);
+}
+#mission-simulation.interplanetary #mission-events {
+  display:block; flex:0 0 25%; min-width:138px; padding:8px 9px;
+  overflow:auto; scrollbar-width:none;
+  border-right:1px solid rgba(135,165,255,.12);
+  overflow-wrap:anywhere; color:#c6d1ed; font-size:11px; line-height:1.28;
+}
+#mission-events-heading { margin-bottom:6px; color:#91b3ff; font-size:10px; font-weight:700; }
+#mission-event-title { color:#fff1c8; font-weight:600; }
+#mission-event-date { display:block; margin-top:3px; font-size:10px; white-space:nowrap; }
+#mission-event-flyby:not([hidden]) { display:block; width:100%; max-width:110px; height:clamp(22px,6vh,42px); object-fit:contain; }
+#mission-event-altitude { color:#fff1c8; font-size:10px; }
 #mission-story-viewport {
-  position:relative; flex:1; min-height:0; overflow:hidden;
+  position:relative; flex:1; min-width:0; min-height:0; overflow:hidden;
   mask-image:linear-gradient(transparent 0,#000 10%,#000 87%,transparent 100%);
 }
-#mission-story-panel.complete #mission-story-viewport { display:none; }
+#mission-story-panel.complete #mission-story-content { display:none; }
 #mission-story-scroll {
   position:absolute; top:0; right:0; left:0; padding:0 18px 28px; will-change:transform;
   color:rgba(232,238,255,.77); font-size:13px; line-height:1.7;
@@ -88,7 +105,9 @@
   #mission-simulation-controls { right:8px; left:8px; }
   .mission-sim-button { padding:9px 11px; font-size:11px; }
   #mission-vehicle-info { top:94px; right:10px; bottom:104px; width:calc(100% - 20px); }
-  #mission-story-panel { top:auto; right:10px; bottom:90px; left:10px; width:auto; height:31vh; }
+  #mission-simulation.interplanetary #mission-story-panel { height:clamp(145px,36vh,218px); }
+  #mission-simulation.interplanetary #mission-events { padding:6px; }
+  #mission-simulation.interplanetary #mission-story-scroll { padding-inline:12px; }
   #mission-story-panel.complete #mission-story-heading { padding-left:24px; }
   #mission-story-panel.complete #mission-complete { padding:10px 14px 14px; }
   #mission-story-panel.complete #mission-complete-card { padding:14px; }

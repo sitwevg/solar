@@ -9,14 +9,14 @@
   <script>var exports = {}; var module = { exports: exports };</script>
   <script src="astronomy.js?v=1.0.1"></script>
   <script>var Astronomy = module.exports;</script>
-  <script src="src/core/mission-schema.js?v=0.5.7"></script>
-  <script src="src/data/missions.js?v=0.5.7"></script>
+  <script src="src/core/mission-schema.js?v=0.5.26"></script>
+  <script src="src/data/missions.js?v=0.5.26"></script>
   <script src="src/core/catalog-bootstrap.js?v=0.1.0"></script>
   <script src="src/core/mission-catalog-view.js?v=0.1.2"></script>
-  <script src="src/core/mission-simulation.js?v=0.5.7"></script>
+  <script src="src/core/mission-simulation.js?v=0.5.26"></script>
   <script src="src/core/space-projection.js?v=0.2.7"></script>
   <link rel="stylesheet" href="src/ui/mission-catalog.css?v=0.1.3">
-  <link rel="stylesheet" href="src/ui/mission-simulation.css?v=0.4.2">
+  <link rel="stylesheet" href="src/ui/mission-simulation.css?v=0.4.6">
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {
@@ -472,8 +472,19 @@
     </header>
     <aside id="mission-story-panel" aria-label="Рассказ о миссии">
       <div id="mission-story-heading">История миссии</div>
-      <div id="mission-story-viewport">
-        <div id="mission-story-scroll"></div>
+      <div id="mission-story-content">
+        <section id="mission-events" aria-label="Значимые события">
+          <div id="mission-events-heading">Значимые события</div>
+          <div id="mission-event" aria-live="polite">
+            <div id="mission-event-title"></div>
+            <time id="mission-event-date"></time>
+            <canvas id="mission-event-flyby" width="148" height="66" aria-hidden="true" hidden></canvas>
+            <div id="mission-event-altitude" hidden></div>
+          </div>
+        </section>
+        <div id="mission-story-viewport">
+          <div id="mission-story-scroll"></div>
+        </div>
       </div>
       <div id="mission-complete" aria-hidden="true">
         <div id="mission-complete-card">
@@ -904,7 +915,7 @@
         { name: 'Харон', color: '#b0a0a0',
           img: 'moons/Charon.jpg', zoomImg: 'moons/Charon.png',
           orbitR: 55, periodDays: 6.387, diamKm: 1212, distKm: 19570,
-          desc: 'Харон настолько велик по сравнению с Плутоном, что учёные называют их не планетой со спутником, а двойной карликовой планетой. Они всегда смотрят друг на друга одной стороной — как два партнёра в танце. Красноватый полюс Харона, прозванный «Мордор Макула», — предположительно органические молекулы, которые «улетают» с Плутона и оседают здесь. Открыл Харона в 1978 году Джеймс Кристи, заметив крошечный «выступ» на размытом снимке Плутона — поначалу решил, что дефект фотографии. В 2015 году зонд New Horizons прислал первые чёткие снимки обоих тел.' }
+          desc: 'Харон настолько велик по сравнению с Плутоном, что их часто сравнивают с двойной карликовой планетой. Плутон и Харон всегда обращены друг к другу одной и той же стороной. Красноватая область «Мордор Макула» находится у северного полюса Харона. Вероятно, часть метана из атмосферы Плутона замерзает на холодном полюсе Харона, а солнечный ультрафиолет превращает его в более сложные органические вещества. Харона открыл в 1978 году Джеймс Кристи, заметив выступ на снимке Плутона. В 2015 году аппарат New Horizons прислал первые чёткие снимки обоих тел.' }
       ],
     };
 
@@ -1923,7 +1934,7 @@
       simulate.disabled = !ready;
       simulate.textContent = ready ? '▶ Запустить полёт' : 'Траектория готовится';
       simulate.title = ready
-        ? 'Карта переключится на дату запуска и покажет учебную реконструкцию.'
+        ? ''
         : 'Симуляция станет доступна после подготовки и проверки траектории.';
 
       document.getElementById('mission-detail-scroll').scrollTop = 0;
@@ -2078,12 +2089,18 @@
       missionSimulationCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
 
-    function drawMissionBodyImage(ctx, image, x, y, radius) {
+    function moonTextureRotation(orbitAngle) {
+      return orbitAngle - Math.PI / 2;
+    }
+
+    function drawMissionBodyImage(ctx, image, x, y, radius, rotation = 0) {
       if (!image || !image.complete || image.naturalWidth <= 0) return false;
       const size = Math.min(image.naturalWidth, image.naturalHeight);
       ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rotation);
       ctx.beginPath();
-      ctx.arc(x, y, radius, 0, Math.PI * 2);
+      ctx.arc(0, 0, radius, 0, Math.PI * 2);
       ctx.clip();
       ctx.drawImage(
         image,
@@ -2091,8 +2108,8 @@
         (image.naturalHeight - size) / 2,
         size,
         size,
-        x - radius,
-        y - radius,
+        -radius,
+        -radius,
         radius * 2,
         radius * 2
       );
@@ -2128,28 +2145,60 @@
       story.style.transform = `translateY(${startY + (endY - startY) * narrativeProgress}px)`;
     }
 
+    function drawApproachAnnotation(ctx, annotation, body, radius, right, bottom) {
+      ctx.save();
+      ctx.font = '10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fff1c8';
+      const { label, altitudeKm } = annotation;
+      const text = altitudeKm === undefined ? label
+        : `${label} · ${altitudeKm.toLocaleString('ru-RU')} км`;
+      const margin = ctx.measureText(text).width / 2 + 6;
+      const x = Math.max(margin, Math.min(body.x, right - margin));
+      const y = body.y + radius + 28;
+      ctx.fillText(text, x, y < bottom - 4 ? y : body.y - radius - 22);
+      ctx.restore();
+    }
+
+    function drawTouchdownMarker(ctx, point) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#ffd992';
+      ctx.stroke();
+      ctx.restore();
+    }
+
     function drawEarthMoonMission(progress, timestamp) {
       const ctx = missionSimulationCtx;
       const width = window.innerWidth;
-      const height = window.innerHeight;
       const mobile = width <= 540;
-      const storyWidth = mobile ? 0 : Math.min(360, width * .34) + 32;
-      const visualWidth = width - storyWidth;
-      const earthX = visualWidth * .5;
-      const centerY = mobile ? height * .31 : height * .5;
+      const mapTop = document.getElementById('mission-simulation-header').offsetHeight;
+      const mapBottom = document.getElementById('mission-story-panel').offsetTop;
+      const mapRight = width;
+      const mapHeight = Math.max(1, mapBottom - mapTop);
+      const moonScene = missionSimulationApi.moonPositionAtProgress(activeMission, progress);
+      const fitCenter = (preferred, moonOffset, min, max, earthMargin, moonMargin) => (
+        Math.max(min + Math.max(earthMargin, moonMargin - moonOffset),
+          Math.min(preferred, max - Math.max(earthMargin, moonMargin + moonOffset)))
+      );
       const distance = Math.max(1, Math.min(
-        visualWidth * (mobile ? .4 : .39),
-        height * (mobile ? .2 : .35)
+        mapRight * (mobile ? .4 : .39), mapHeight * (mobile ? .4 : .43)
       ));
       const scene = missionSimulationApi.EARTH_MOON_SCENE;
       const earthRadius = distance * scene.earthRadius;
-      const moonRadius = Math.max(8, distance * scene.moonRadius);
+      const moonRadius = distance * scene.moonRadius;
+      const moonMargin = distance * .16 + 24;
+      const earthX = fitCenter(mapRight * .5, moonScene.x * distance, 6, mapRight - 6, earthRadius, moonMargin);
+      const centerY = fitCenter((mapTop + mapBottom) * .5, moonScene.y * distance,
+        mapTop + 6, mapBottom - 6, earthRadius + 14, moonMargin);
       const screenPoint = point => ({
         x: earthX + point.x * distance,
         y: centerY + point.y * distance
       });
-      const moonScene = missionSimulationApi.moonPositionAtProgress(activeMission, progress);
       const moonScreen = screenPoint(moonScene);
+      const segment = missionSimulationApi.earthMoonSegment(activeMission);
+      const flyby = segment.phases.find(phase => phase.type === 'moon-flyby' && phase.hyperbola);
 
       ctx.save();
       ctx.setLineDash([4, 8]);
@@ -2190,7 +2239,8 @@
       ctx.save();
       ctx.shadowBlur = 18;
       ctx.shadowColor = 'rgba(220,228,245,.5)';
-      if (!drawMissionBodyImage(ctx, getImg('moons/moon.png'), moonScreen.x, moonScreen.y, moonRadius)) {
+      if (!drawMissionBodyImage(ctx, getImg('moons/moon.png'), moonScreen.x, moonScreen.y, moonRadius,
+          moonTextureRotation(moonScene.angle))) {
         ctx.fillStyle = '#bfc4cf';
         ctx.beginPath(); ctx.arc(moonScreen.x, moonScreen.y, moonRadius, 0, Math.PI * 2); ctx.fill();
       }
@@ -2200,13 +2250,9 @@
       ctx.font = `${mobile ? 11 : 14}px sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillText('Земля', earthX, centerY - earthRadius - 12);
-      const moonLabelY = moonScreen.y < centerY
-        ? moonScreen.y - moonRadius - 10
-        : moonScreen.y + moonRadius + 17;
-      ctx.fillText('Луна', moonScreen.x, moonLabelY);
+      ctx.fillText('Луна', moonScreen.x, moonScreen.y - moonRadius - 8);
 
       if (progress < .16) {
-        const segment = missionSimulationApi.earthMoonSegment(activeMission);
         const launchPhase = segment.phases.find(phase => phase.type === 'earth-launch');
         const launchAngle = (launchPhase?.angleDeg ?? -55) * Math.PI / 180;
         const launchSite = {
@@ -2236,36 +2282,123 @@
         if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
       }
       ctx.strokeStyle = 'rgba(255,205,103,.48)';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
       const position = missionSimulationApi.positionAtProgress(activeMission, progress);
       const vehicle = screenPoint(position);
+      const moonClearance = Math.hypot(vehicle.x - moonScreen.x, vehicle.y - moonScreen.y) - moonRadius;
+      const earthClearance = Math.hypot(vehicle.x - earthX, vehicle.y - centerY) - earthRadius;
+      const clearance = Math.min(moonClearance, earthClearance);
+      const bodyRadius = moonClearance < earthClearance ? moonRadius : earthRadius;
+      const closeApproach = clearance < Math.max(16, bodyRadius * .25);
+      ctx.lineWidth = closeApproach ? 1 : 2.2;
+      ctx.stroke();
+
       const pulse = 1 + Math.sin(timestamp / 180) * .15;
       const burning = position.phase === 'earth-entry' || position.phase === 'moon-impact';
+      const onSurface = position.phase === 'moon-surface' || position.phase === 'moon-impact' || progress >= 1;
+      const markerRadius = onSurface ? 1.8
+        : Math.min(5.5, Math.max(flyby && position.phase === 'moon-flyby' ? 0 : 1.2, clearance * .65)) * pulse;
       ctx.save();
-      ctx.shadowBlur = 24 * pulse;
+      ctx.shadowBlur = closeApproach ? markerRadius : 24 * pulse;
       ctx.shadowColor = burning ? '#ff6a32' : '#ffd26f';
       ctx.fillStyle = burning ? '#fff0c2' : '#fff3b0';
-      ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, 5.5 * pulse, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, markerRadius, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
       ctx.strokeStyle = burning ? 'rgba(255,103,50,.5)' : 'rgba(255,222,126,.32)';
       ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, 12 * pulse, 0, Math.PI * 2); ctx.stroke();
+      if (!closeApproach) {
+        ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, 12 * pulse, 0, Math.PI * 2); ctx.stroke();
+      }
       ctx.restore();
+      const annotation = missionSimulationApi.approachAnnotation(activeMission, progress, position, moonClearance < distance * .25);
+      if (annotation?.body === 'Moon') {
+        if (position.phase === 'moon-flyby' && flyby) {
+          annotation.altitudeKm = Math.round(moonClearance / moonRadius * missionSimulationApi.MOON_MEAN_RADIUS_KM);
+        }
+        drawApproachAnnotation(ctx, annotation, moonScreen, moonRadius, mapRight, mapBottom);
+      } else if (annotation) {
+        const splashdown = segment.splashdown?.site;
+        if (splashdown) {
+          drawTouchdownMarker(ctx, screenPoint(missionSimulationApi.positionAtProgress(activeMission, 1)));
+          annotation.label += ` · ${splashdown.name}`;
+        }
+        drawApproachAnnotation(ctx, annotation, { x: earthX, y: centerY }, earthRadius, mapRight, mapBottom);
+      }
       missionVehicleHit = { x: vehicle.x, y: vehicle.y, radius: 24 };
     }
 
-    function drawHeliocentricMission(progress, timestamp) {
+    const formatMissionEventDay = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', dateStyle: 'short' });
+    const formatMissionEventTime = new Intl.DateTimeFormat('ru-RU', { timeZone: 'UTC', timeStyle: 'short' });
+    let displayedMissionEvent;
+
+    function updateMissionEvent(progress) {
+      const event = missionSimulationApi.heliocentricKeyEvent(activeMission, progress);
+      if (event === displayedMissionEvent) return;
+      displayedMissionEvent = event;
+      document.getElementById('mission-event').hidden = !event;
+      if (!event) return;
+      document.getElementById('mission-event-title').textContent = event.title;
+      const date = document.getElementById('mission-event-date');
+      date.dateTime = event.date;
+      const dateWithTime = event.date.includes('T') && !event.date.endsWith('T00:00:00Z');
+      const eventDate = new Date(event.date);
+      date.textContent = formatMissionEventDay.format(eventDate);
+      if (dateWithTime) {
+        date.append(` · ${formatMissionEventTime.format(eventDate)} UTC`);
+      }
+      const flyby = missionSimulationApi.flybyCloseup(activeMission, event.simulationProgress);
+      const diagram = document.getElementById('mission-event-flyby');
+      const altitude = document.getElementById('mission-event-altitude');
+      diagram.hidden = altitude.hidden = !flyby;
+      if (flyby) {
+        altitude.textContent = `${flyby.altitudeKm.toLocaleString('ru-RU')} км над поверхностью`;
+        drawFlybyDiagram(diagram, flyby);
+      }
+    }
+
+    function drawFlybyDiagram(canvas, flyby) {
+      const ctx = canvas.getContext('2d');
+      const center = { x: canvas.width * .5, y: canvas.height * .5 };
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Fill the small view with the close pass while keeping the planet
+      // radius, flight path and altitude in the same kilometre scale.
+      const closestRange = Math.hypot(flyby.closest.x, flyby.closest.y);
+      const scale = canvas.height * .36 / closestRange;
+      const project = point => ({ x: center.x + point.x * scale, y: center.y - point.y * scale });
+
+      ctx.beginPath();
+      flyby.points.forEach((point, index) => {
+        const screen = project(point);
+        if (index === 0) ctx.moveTo(screen.x, screen.y); else ctx.lineTo(screen.x, screen.y);
+      });
+      ctx.strokeStyle = '#8faeff';
+      ctx.stroke();
+      const planetRadius = flyby.radiusKm * scale;
+      const closest = project(flyby.closest);
+      const length = Math.hypot(closest.x - center.x, closest.y - center.y);
+      ctx.beginPath();
+      ctx.moveTo(center.x + (closest.x - center.x) * planetRadius / length,
+        center.y + (closest.y - center.y) * planetRadius / length);
+      ctx.lineTo(closest.x, closest.y);
+      ctx.setLineDash([2, 2]);
+      ctx.strokeStyle = '#ffd992';
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#e9c779';
+      ctx.beginPath(); ctx.arc(center.x, center.y, planetRadius, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff3b0';
+      ctx.beginPath(); ctx.arc(closest.x, closest.y, Math.min(2.8, 13 * flyby.altitudeKm / closestRange), 0, Math.PI * 2); ctx.fill();
+    }
+
+    function drawHeliocentricMission(progress, timestamp, storyProgress) {
       const ctx = missionSimulationCtx;
       const width = window.innerWidth;
       const height = window.innerHeight;
-      const mobile = width <= 540;
-      const storyWidth = mobile ? 0 : Math.min(360, width * .34) + 32;
-      const visualWidth = width - storyWidth;
+      const mapTop = document.getElementById('mission-simulation-header').offsetHeight;
+      const mapBottom = document.getElementById('mission-story-panel').offsetTop;
       const viewportCenter = {
-        x: visualWidth * .5,
-        y: mobile ? height * .28 : height * .5
+        x: width * .5,
+        y: (mapTop + mapBottom) * .5
       };
       const segment = missionSimulationApi.heliocentricTransferSegment(activeMission);
       const cameraTarget = missionSimulationApi.heliocentricCameraState(
@@ -2273,28 +2406,41 @@
         progress,
         missionManualZoom
       );
-      const pixelsPerAu = Math.min(visualWidth, height) * .26 * cameraTarget.zoom;
+      const pixelsPerAu = Math.min(width, height) * .26 * cameraTarget.zoom;
       const activeEncounter = Array.isArray(segment.encounters) && segment.encounters.length
         ? segment.encounters.reduce((best, encounter) => (
           Math.abs(encounter.progress - progress) < Math.abs(best.progress - progress) ? encounter : best
         ))
         : null;
-      const targetRadii = new Map(activeEncounter
-        ? segment.encounters.map(encounter => [encounter.body, encounter.radiusKm])
-        : [[segment.targetBody, segment.targetRadiusKm]]);
-      const vehiclePosition = missionSimulationApi.positionAtProgress(activeMission, progress);
+      const targetBodies = new Set(activeEncounter
+        ? segment.encounters.map(encounter => encounter.body)
+        : [segment.targetBody]);
+      const displayPosition = value => missionSimulationApi.heliocentricDisplayPosition(activeMission, value);
+      const vehiclePosition = displayPosition(progress);
       const screenPoint = point => ({
         x: viewportCenter.x + missionPanX + (point.x - cameraTarget.x) * pixelsPerAu,
         y: viewportCenter.y + missionPanY - (point.y - cameraTarget.y) * pixelsPerAu
       });
-      const bodyDisplayRadius = body => {
-        if (targetRadii.has(body)) {
-          return targetRadii.get(body) / segment.presentationKmPerAu * pixelsPerAu;
-        }
-        const standardRadius = body === 'Earth' || body === 'Venus' ? (mobile ? 8 : 10) : (mobile ? 5.5 : 7);
-        if (body !== 'Earth' || progress >= .045) return standardRadius;
-        const launchRadius = segment.presentationOriginOffsetAu * pixelsPerAu * .7;
-        return launchRadius + (standardRadius - launchRadius) * progress / .045;
+      const bodyDisplayRadius = body => missionSimulationApi.innerPlanetDisplayRadius(
+        body, pixelsPerAu, segment.presentationKmPerAu
+      );
+      const currentTarget = (segment.targetOperation || segment.secondaryOrbiter)
+        && missionSimulationApi.heliocentricBodyPosition(activeMission, segment.targetBody, progress);
+      const appendFlightPath = progresses => {
+        let inTargetFrame = false;
+        progresses.forEach((sample, index) => {
+          const offset = currentTarget && missionSimulationApi.targetOperationOffset(activeMission, sample);
+          const point = offset ? { x: currentTarget.x + offset.x, y: currentTarget.y + offset.y }
+            : displayPosition(sample);
+          const screen = screenPoint(point);
+          if (offset && !inTargetFrame && index > 0) {
+            const insertion = screenPoint(displayPosition(segment.encounterProgress));
+            ctx.lineTo(insertion.x, insertion.y);
+          }
+          if (index === 0 || Boolean(offset) !== inTargetFrame) ctx.moveTo(screen.x, screen.y);
+          else ctx.lineTo(screen.x, screen.y);
+          inTargetFrame = Boolean(offset);
+        });
       };
 
       ensureOrbitPaths();
@@ -2308,10 +2454,10 @@
           if (index === 0) ctx.moveTo(screen.x, screen.y); else ctx.lineTo(screen.x, screen.y);
         });
         ctx.closePath();
-        ctx.strokeStyle = targetRadii.has(planet.body)
+        ctx.strokeStyle = targetBodies.has(planet.body)
           ? 'rgba(232,196,106,.19)'
           : 'rgba(194,210,245,.09)';
-        ctx.lineWidth = targetRadii.has(planet.body) ? 1.1 : .8;
+        ctx.lineWidth = targetBodies.has(planet.body) ? 1.1 : .8;
         ctx.stroke();
       });
 
@@ -2326,19 +2472,26 @@
         }
         pathProgresses.sort((a, b) => a - b);
         ctx.beginPath();
-        pathProgresses.forEach((pathProgress, index) => {
-          const screen = screenPoint(
-            missionSimulationApi.positionAtProgress(activeMission, pathProgress)
-          );
-          if (index === 0) ctx.moveTo(screen.x, screen.y); else ctx.lineTo(screen.x, screen.y);
-        });
+        appendFlightPath(pathProgresses);
         ctx.strokeStyle = 'rgba(104,145,255,.42)';
         ctx.lineWidth = 1.6;
         ctx.stroke();
       }
 
+      const orbiterTrail = missionSimulationApi.secondaryOrbiterTrail(activeMission, progress);
+      if (orbiterTrail.length > 1) {
+        ctx.beginPath();
+        orbiterTrail.forEach((offset, index) => {
+          const screen = screenPoint({ x: currentTarget.x + offset.x, y: currentTarget.y + offset.y });
+          if (index === 0) ctx.moveTo(screen.x, screen.y); else ctx.lineTo(screen.x, screen.y);
+        });
+        ctx.strokeStyle = 'rgba(147,204,255,.62)';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      }
+
       const sun = screenPoint({ x: 0, y: 0, z: 0 });
-      if (sun.x > -80 && sun.x < visualWidth + 80 && sun.y > -80 && sun.y < height + 80) {
+      if (sun.x > -80 && sun.x < width + 80 && sun.y > -80 && sun.y < height + 80) {
         const glow = ctx.createRadialGradient(sun.x, sun.y, 0, sun.x, sun.y, 42);
         glow.addColorStop(0, 'rgba(255,248,194,.95)');
         glow.addColorStop(.22, 'rgba(255,190,55,.55)');
@@ -2352,74 +2505,95 @@
         ctx.fillText('Солнце', sun.x, sun.y + 21);
       }
 
+      const vehicle = screenPoint(vehiclePosition);
+      let markerScale = 1;
+      const annotation = missionSimulationApi.approachAnnotation(activeMission, progress, vehiclePosition);
       PLANETS.filter(planet => innerBodies.has(planet.body)).forEach(planet => {
         const position = missionSimulationApi.heliocentricBodyPosition(activeMission, planet.body, progress);
         const screen = screenPoint(position);
-        if (screen.x < -40 || screen.x > visualWidth + 40 || screen.y < -40 || screen.y > height + 40) return;
+        if (screen.x < -40 || screen.x > width + 40 || screen.y < -40 || screen.y > height + 40) return;
         const radius = bodyDisplayRadius(planet.body);
+        const distance = Math.hypot(vehicle.x - screen.x, vehicle.y - screen.y);
+        markerScale = Math.min(markerScale, missionSimulationApi.approachMarkerScale(distance, radius));
         ctx.save();
-        ctx.shadowBlur = targetRadii.has(planet.body) ? Math.min(12, radius) : 10;
+        ctx.shadowBlur = targetBodies.has(planet.body) ? Math.min(12, radius) : 10;
         ctx.shadowColor = planet.color;
         if (!drawMissionBodyImage(ctx, getImg(planet.zoomImg || planet.img), screen.x, screen.y, radius)) {
           ctx.fillStyle = planet.color;
           ctx.beginPath(); ctx.arc(screen.x, screen.y, radius, 0, Math.PI * 2); ctx.fill();
         }
         ctx.restore();
-        ctx.fillStyle = targetRadii.has(planet.body)
+        ctx.fillStyle = targetBodies.has(planet.body)
           ? 'rgba(255,224,150,.9)'
           : 'rgba(224,234,255,.7)';
-        ctx.font = `${planet.body === 'Earth' || targetRadii.has(planet.body) ? 11 : 9}px sans-serif`;
+        ctx.font = `${planet.body === 'Earth' || targetBodies.has(planet.body) ? 11 : 9}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillText(planet.name, screen.x, screen.y - radius - 7);
+        if (planet.body === annotation?.body && screen.y >= mapTop && screen.y <= mapBottom) {
+          drawApproachAnnotation(ctx, annotation, screen, radius, width, mapBottom);
+        }
       });
 
       if (vehiclePosition.phase !== 'planetary-surface') {
         const tailStart = Math.max(0, progress - .018);
         ctx.beginPath();
-        for (let index = 0; index <= 24; index += 1) {
-          const tailProgress = tailStart + (progress - tailStart) * index / 24;
-          const point = screenPoint(missionSimulationApi.positionAtProgress(activeMission, tailProgress));
-          if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
-        }
+        appendFlightPath(Array.from({ length: 25 }, (_, index) => tailStart + (progress - tailStart) * index / 24));
         ctx.strokeStyle = 'rgba(255,205,103,.55)';
-        ctx.lineWidth = 2.4;
+        ctx.lineWidth = markerScale < 1 ? 1 : 2.4;
         ctx.stroke();
       }
 
-      const vehicle = screenPoint(vehiclePosition);
-      const orbiterPosition = missionSimulationApi.secondaryOrbiterAtProgress(activeMission, progress);
+      const orbiterPosition = missionSimulationApi.secondaryOrbiterAtProgress(activeMission, storyProgress);
       if (orbiterPosition) {
         const orbiter = screenPoint(orbiterPosition);
+        const distance = Math.hypot(orbiterPosition.x - currentTarget.x,
+          orbiterPosition.y - currentTarget.y) * pixelsPerAu;
+        const orbiterRadius = Math.min(3, 5.5 * missionSimulationApi.approachMarkerScale(
+          distance, bodyDisplayRadius(segment.targetBody)
+        ));
         ctx.save();
         ctx.fillStyle = '#b5d8ff';
         ctx.font = '10px sans-serif';
         ctx.textAlign = 'center';
-        ctx.beginPath(); ctx.arc(orbiter.x, orbiter.y, 3, 0, Math.PI * 2); ctx.fill();
+        ctx.beginPath(); ctx.arc(orbiter.x, orbiter.y, orbiterRadius, 0, Math.PI * 2); ctx.fill();
         ctx.fillText('Орбитальный аппарат', orbiter.x, orbiter.y + 15);
         ctx.restore();
       }
       const pulse = 1 + Math.sin(timestamp / 180) * .15;
       const burning = vehiclePosition.phase === 'atmospheric-entry';
+      const onSurface = vehiclePosition.phase === 'planetary-surface';
       const nearEncounter = activeEncounter && Math.abs(progress - activeEncounter.progress) < .018;
       const clearance = nearEncounter ? activeEncounter.closestApproachKm / segment.presentationKmPerAu * pixelsPerAu : Infinity;
-      const radius = Math.max(.65, Math.min(5.5 * pulse, clearance * .45,
-        progress < .045 ? segment.presentationOriginOffsetAu * pixelsPerAu - bodyDisplayRadius('Earth') + .5 : Infinity));
+      const trackedTarget = segment.trackedFlyby
+        && missionSimulationApi.heliocentricBodyPosition(activeMission, segment.targetBody, progress);
+      const targetDistance = trackedTarget
+        ? Math.hypot(vehiclePosition.x - trackedTarget.x, vehiclePosition.y - trackedTarget.y) * pixelsPerAu
+        : Infinity;
+      const localClearance = currentTarget && vehiclePosition.phase === 'planetary-orbit'
+        ? Math.hypot(vehiclePosition.x - currentTarget.x, vehiclePosition.y - currentTarget.y) * pixelsPerAu
+          - bodyDisplayRadius(segment.targetBody)
+        : Infinity;
+      const departureClearance = progress < .045
+        ? segment.presentationOriginOffsetAu * pixelsPerAu - bodyDisplayRadius('Earth') + .5 : Infinity;
+      const cruiseRadius = Math.max(.65, Math.min(5.5, clearance * .45, targetDistance * .27,
+        localClearance * .7, departureClearance));
+      const radius = onSurface ? 1.8 : Math.min(cruiseRadius, 5.5 * markerScale) * pulse;
       ctx.save();
-      ctx.shadowBlur = Math.min(26 * pulse, radius * 4);
+      ctx.shadowBlur = Math.min(26 * pulse, radius * (markerScale < 1 ? 1.8 : 4));
       ctx.shadowColor = burning ? '#ff6a32' : '#ffd26f';
       ctx.fillStyle = burning ? '#fff0c2' : '#fff3b0';
       ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, radius, 0, Math.PI * 2); ctx.fill();
       ctx.shadowBlur = 0;
       ctx.strokeStyle = burning ? 'rgba(255,103,50,.5)' : 'rgba(255,222,126,.36)';
       ctx.lineWidth = 1;
-      if (radius >= 3) {
+      if (markerScale === 1 && radius >= 3 && targetDistance > radius * 2.15 + bodyDisplayRadius(segment.targetBody)) {
         ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, radius * 2.15, 0, Math.PI * 2); ctx.stroke();
       }
       ctx.restore();
       missionVehicleHit = { x: vehicle.x, y: vehicle.y, radius: 24 };
     }
 
-    function drawMissionSimulation(progress, timestamp) {
+    function drawMissionSimulation(progress, timestamp, storyProgress) {
       const ctx = missionSimulationCtx;
       const width = window.innerWidth;
       const height = window.innerHeight;
@@ -2433,7 +2607,7 @@
       }
 
       if (missionSimulationApi.heliocentricTransferSegment(activeMission)) {
-        drawHeliocentricMission(progress, timestamp);
+        drawHeliocentricMission(progress, timestamp, storyProgress);
         return;
       }
 
@@ -2442,13 +2616,13 @@
         return;
       }
 
-      const mobile = width <= 540;
-      const storyWidth = mobile ? 0 : Math.min(360, width * .34) + 32;
-      const visualWidth = width - storyWidth;
-      const centerX = visualWidth / 2;
-      const centerY = mobile ? height * .33 : height * .5;
-      const earthRadius = Math.max(78, Math.min(156, visualWidth * .28, height * (mobile ? .15 : .22)));
-      const moonOrbitRadius = Math.max(earthRadius * 3.15, visualWidth * .52, height * (mobile ? .32 : .46));
+      const mapTop = document.getElementById('mission-simulation-header').offsetHeight;
+      const mapBottom = document.getElementById('mission-story-panel').offsetTop;
+      const mapHeight = Math.max(1, mapBottom - mapTop);
+      const centerX = width / 2;
+      const centerY = mapTop + mapHeight * .48;
+      const earthRadius = Math.max(12, Math.min(156, width * .28, (mapHeight * .48 - 20) / 1.28));
+      const moonOrbitRadius = Math.max(earthRadius * 3.15, width * .52, mapHeight * .46);
       const moonRadius = Math.max(18, earthRadius * 3474 / 12742);
       const date = missionSimulationApi.missionDateAtProgress(activeMission, progress);
       let moonAngle = -2.35;
@@ -2470,7 +2644,8 @@
       ctx.save();
       ctx.shadowBlur = 18;
       ctx.shadowColor = 'rgba(220,228,245,.5)';
-      if (!drawMissionBodyImage(ctx, getImg('moons/moon.png'), moonX, moonY, moonRadius)) {
+      if (!drawMissionBodyImage(ctx, getImg('moons/moon.png'), moonX, moonY, moonRadius,
+          moonTextureRotation(moonAngle))) {
         ctx.fillStyle = '#bfc4cf';
         ctx.beginPath(); ctx.arc(moonX, moonY, moonRadius, 0, Math.PI * 2); ctx.fill();
       }
@@ -2539,22 +2714,42 @@
         const point = screenPoint(missionSimulationApi.positionAtProgress(activeMission, tailProgress));
         if (index === 0) ctx.moveTo(point.x, point.y); else ctx.lineTo(point.x, point.y);
       }
-      ctx.strokeStyle = 'rgba(255,205,103,.42)';
-      ctx.lineWidth = 2.2;
-      ctx.stroke();
-
       const position = missionSimulationApi.positionAtProgress(activeMission, progress);
       const vehicle = screenPoint(position);
       const pulse = 1 + Math.sin(timestamp / 180) * .15;
-      const burning = position.phase === 'return' && segment.orbit.returnMode === 'burn-up';
-      ctx.shadowBlur = 24 * pulse; ctx.shadowColor = burning ? '#ff6a32' : '#ffd26f';
-      ctx.fillStyle = burning ? '#fff0c2' : '#fff3b0';
-      const vehicleRadius = burning ? Math.max(1.5, 6 * (1 - progress)) : 5.5 * pulse;
-      ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, vehicleRadius, 0, Math.PI * 2); ctx.fill();
-      ctx.shadowBlur = 0;
-      ctx.strokeStyle = burning ? 'rgba(255,103,50,.5)' : 'rgba(255,222,126,.32)'; ctx.lineWidth = 1;
-      ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, 12 * pulse, 0, Math.PI * 2); ctx.stroke();
-      missionVehicleHit = { x: vehicle.x, y: vehicle.y, radius: 24 };
+      const burning = position.phase === 'burn-up';
+      const burnOpacity = burning ? Math.min(1, (1 - progress) / .025) : 1;
+      const earthClearance = Math.hypot(vehicle.x - centerX, vehicle.y - centerY) - earthRadius;
+      const closeApproach = earthClearance < 16;
+      ctx.strokeStyle = burning ? `rgba(255,125,65,${.72 * burnOpacity})` : 'rgba(255,205,103,.42)';
+      ctx.lineWidth = burning ? 1.8 : closeApproach ? 1 : 2.2;
+      ctx.stroke();
+      if (burnOpacity > 0) {
+        ctx.save();
+        ctx.globalAlpha = burnOpacity;
+        ctx.shadowBlur = burning ? 14 * pulse : closeApproach ? 3 : 24 * pulse;
+        ctx.shadowColor = burning ? '#ff6a32' : '#ffd26f';
+        ctx.fillStyle = burning ? '#ffbb72' : '#fff3b0';
+        const vehicleRadius = progress >= 1 ? 1.8
+          : Math.min(5.5, Math.max(1.2, earthClearance * .65)) * pulse;
+        ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, vehicleRadius, 0, Math.PI * 2); ctx.fill();
+        if (!closeApproach && !burning) {
+          ctx.shadowBlur = 0;
+          ctx.strokeStyle = 'rgba(255,222,126,.32)'; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(vehicle.x, vehicle.y, 12 * pulse, 0, Math.PI * 2); ctx.stroke();
+        }
+        ctx.restore();
+      }
+      const annotation = missionSimulationApi.approachAnnotation(activeMission, progress, position);
+      if (annotation) {
+        const landingSite = segment.orbit.landingSite;
+        if (landingSite) {
+          drawTouchdownMarker(ctx, screenPoint(missionSimulationApi.positionAtProgress(activeMission, 1)));
+        }
+        const label = landingSite ? `${annotation.label} · ${landingSite.name}` : annotation.label;
+        drawApproachAnnotation(ctx, { ...annotation, label }, { x: centerX, y: centerY }, earthRadius, width, mapBottom);
+      }
+      missionVehicleHit = burnOpacity > 0 ? { x: vehicle.x, y: vehicle.y, radius: 24 } : null;
     }
 
     function updateMissionSimulation(timestamp) {
@@ -2564,13 +2759,15 @@
       missionLastFrame = timestamp;
       const elapsedFraction = Math.min(1, missionElapsedMs / missionPresentationMs);
       const progress = missionSimulationApi.presentationProgressAtElapsed(activeMission, elapsedFraction);
+      const visualProgress = missionSimulationApi.visualProgressAtProgress(activeMission, progress);
       missionProgress.value = String(Math.round(progress * 1000));
       missionProgress.setAttribute('aria-valuetext', `${Math.round(progress * 100)}%`);
-      const date = missionSimulationApi.missionDateAtProgress(activeMission, progress);
+      const date = missionSimulationApi.missionDateAtProgress(activeMission, visualProgress);
       simTime = date;
       document.getElementById('mission-simulation-date').textContent = missionSimulationApi.formatUtcDateTime(date);
       updateMissionStory(elapsedFraction);
-      drawMissionSimulation(progress, timestamp);
+      updateMissionEvent(progress);
+      drawMissionSimulation(visualProgress, visualProgress < progress ? 0 : timestamp, progress);
 
       if (elapsedFraction >= 1) {
         missionSimulationComplete = true;
@@ -2717,7 +2914,17 @@
       const mission = SolarMissionCatalog.find(item => item.id === event.detail?.missionId);
       if (mission && missionCatalogApi.isSimulationReady(mission)) startMissionSimulation(mission);
     });
-    window.addEventListener('resize', () => { if (activeMission) resizeMissionSimulation(); });
+    function redrawCompletedMission() {
+      if (missionSimulationComplete && activeMission) {
+        drawMissionSimulation(missionSimulationApi.visualProgressAtProgress(activeMission, 1), 0, 1);
+      }
+    }
+
+    window.addEventListener('resize', () => {
+      if (!activeMission) return;
+      resizeMissionSimulation();
+      redrawCompletedMission();
+    });
     document.getElementById('mission-simulation-exit').addEventListener('click', exitMissionSimulation);
     document.getElementById('mission-complete-confirm').addEventListener('click', exitMissionSimulation);
     document.getElementById('mission-vehicle-button').addEventListener('click', showMissionVehicle);
@@ -2764,6 +2971,7 @@
         window.innerHeight
       );
       missionManualZoom = Math.max(.5, Math.min(1.8, missionManualZoom * factor));
+      redrawCompletedMission();
     }, { passive: false });
     missionSimulationCanvas.addEventListener('mousedown', event => {
       if (event.button !== 0 || !activeMission
@@ -2782,6 +2990,7 @@
       if (Math.hypot(dx, dy) > 4) missionMousePanStart.moved = true;
       missionPanX = missionMousePanStart.panX + dx;
       missionPanY = missionMousePanStart.panY + dy;
+      redrawCompletedMission();
     });
     const finishMissionMousePan = () => {
       if (!missionMousePanStart) return;
@@ -2816,6 +3025,7 @@
         const touch = event.touches[0];
         missionPanX = missionTouchPanStart.panX + touch.clientX - missionTouchPanStart.x;
         missionPanY = missionTouchPanStart.panY + touch.clientY - missionTouchPanStart.y;
+        redrawCompletedMission();
         return;
       }
       if (missionPinchStart && event.touches.length === 2) {
@@ -2826,6 +3036,7 @@
           1.8,
           missionPinchStart.zoom * distance / Math.max(1, missionPinchStart.distance)
         ));
+        redrawCompletedMission();
       }
     }, { passive: false });
     missionSimulationCanvas.addEventListener('touchend', event => {
@@ -3206,10 +3417,9 @@
         zoomMoonPos.push({ ...moon, mx, my, mr });
 
         zctx.shadowBlur = 8; zctx.shadowColor = moon.color;
-        const mImg = moon.zoomImg ? getImg(moon.zoomImg) : null;
-        if (mImg && mImg.complete && mImg.naturalWidth > 0) {
-          zctx.drawImage(mImg, mx - mr, my - mr, mr * 2, mr * 2);
-        } else {
+        // All satellites in the displayed catalog rotate synchronously.
+        const mImg = getImg(moon.zoomImg || moon.img);
+        if (!drawMissionBodyImage(zctx, mImg, mx, my, mr, moonTextureRotation(angle))) {
           zctx.beginPath();
           zctx.arc(mx, my, mr, 0, Math.PI * 2);
           zctx.fillStyle = moon.color; zctx.fill();

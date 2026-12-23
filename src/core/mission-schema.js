@@ -239,6 +239,10 @@
                 pushError(errors, `${path}.radialDescent`, 'ожидалось логическое значение');
             }
         }
+        if (phase.descentExponent !== undefined && (phase.type !== 'moon-descent'
+            || !Number.isFinite(phase.descentExponent) || phase.descentExponent <= 1)) {
+            pushError(errors, `${path}.descentExponent`, 'ожидалась степень спуска больше единицы');
+        }
         if (phase.hyperbola !== undefined) {
             if (phase.type !== 'moon-flyby') {
                 pushError(errors, `${path}.hyperbola`, 'гипербола допустима только для облёта Луны');
@@ -321,14 +325,44 @@
                         pushError(errors, `${segmentPath}.orbit.launchProgress`, 'ожидалось число больше 0 и меньше 1');
                     }
                     if (orbit.launchSite !== undefined) requireString(orbit.launchSite, `${segmentPath}.orbit.launchSite`, errors);
+                    if (orbit.landingSite !== undefined) {
+                        const site = orbit.landingSite;
+                        if (!isPlainObject(site) || !Number.isFinite(site.latitudeDeg) || Math.abs(site.latitudeDeg) > 90
+                            || !Number.isFinite(site.longitudeDeg) || Math.abs(site.longitudeDeg) > 180) {
+                            pushError(errors, `${segmentPath}.orbit.landingSite`, 'ожидались широта и долгота места посадки');
+                        } else {
+                            requireString(site.name, `${segmentPath}.orbit.landingSite.name`, errors);
+                        }
+                    }
                     if (orbit.returnMode !== undefined && !['landing', 'burn-up'].includes(orbit.returnMode)) {
                         pushError(errors, `${segmentPath}.orbit.returnMode`, 'ожидалось landing или burn-up');
+                    }
+                    if (orbit.parachuteLanding !== undefined && (typeof orbit.parachuteLanding !== 'boolean'
+                        || (orbit.parachuteLanding && (!orbit.landingSite || orbit.returnMode !== 'landing')))) {
+                        pushError(errors, `${segmentPath}.orbit.parachuteLanding`, 'парашютный спуск требует точки посадки');
                     }
                 }
             }
             if (segment.model === 'earth-moon-route') {
                 if (!isIsoDate(segment.startDate)) pushError(errors, `${segmentPath}.startDate`, 'ожидалась дата ISO 8601');
                 if (!isIsoDate(segment.endDate)) pushError(errors, `${segmentPath}.endDate`, 'ожидалась дата ISO 8601');
+                if (segment.splashdown !== undefined) {
+                    for (const field of ['launchSite', 'site']) {
+                        const site = segment.splashdown?.[field];
+                        const path = `${segmentPath}.splashdown.${field}`;
+                        if (!isPlainObject(site) || !Number.isFinite(site.latitudeDeg) || Math.abs(site.latitudeDeg) > 90
+                            || !Number.isFinite(site.longitudeDeg) || Math.abs(site.longitudeDeg) > 180) {
+                            pushError(errors, path, 'ожидались широта и долгота');
+                        } else {
+                            requireString(site.name, `${path}.name`, errors);
+                        }
+                    }
+                    const phases = segment.phases;
+                    if (!Array.isArray(phases) || phases.at(-2)?.type !== 'transearth'
+                        || phases.at(-1)?.type !== 'earth-entry') {
+                        pushError(errors, `${segmentPath}.splashdown`, 'ожидались заключительные фазы возвращения и входа в атмосферу');
+                    }
+                }
                 if (segment.moonMotionEndProgress !== undefined
                     && (!Number.isFinite(segment.moonMotionEndProgress)
                         || segment.moonMotionEndProgress < 0
@@ -414,6 +448,20 @@
                 if (!Number.isFinite(segment.presentationKmPerAu) || segment.presentationKmPerAu <= 0) {
                     pushError(errors, `${segmentPath}.presentationKmPerAu`, 'ожидалось положительное число');
                 }
+                if (segment.trackedFlyby !== undefined) {
+                    const { cruiseState, departureOrbit } = segment.trackedFlyby || {};
+                    const validVector = vector => isPlainObject(vector)
+                        && [vector.x, vector.y, vector.z].every(Number.isFinite);
+                    if (!isIsoDate(cruiseState?.date) || !validVector(cruiseState?.position)
+                        || !validVector(cruiseState?.velocity)) {
+                        pushError(errors, `${segmentPath}.trackedFlyby.cruiseState`, 'ожидались дата, положение и скорость');
+                    }
+                    if (!isIsoDate(departureOrbit?.perihelionDate) || !Number.isFinite(departureOrbit?.tangentSlope)
+                        || ![departureOrbit?.periodDays, departureOrbit?.perihelionKm]
+                            .every(value => Number.isFinite(value) && value > 0)) {
+                        pushError(errors, `${segmentPath}.trackedFlyby.departureOrbit`, 'ожидались эпоха и расстояние перигелия, период');
+                    }
+                }
                 if (segment.earthEscapeDirection !== undefined) {
                     const direction = segment.earthEscapeDirection;
                     if (!isPlainObject(direction) || ![direction.x, direction.y, direction.z].every(Number.isFinite)
@@ -444,7 +492,17 @@
                             && segment.targetOperation.landingProgress <= segment.targetOperation.descentStartProgress) {
                             pushError(errors, `${segmentPath}.targetOperation.landingProgress`, 'посадка должна следовать после начала спуска');
                         }
+                        const direction = segment.targetOperation.direction;
+                        if (direction !== undefined && ![-1, 1].includes(direction)) {
+                            pushError(errors, `${segmentPath}.targetOperation.direction`,
+                                'направление орбиты должно быть 1 или -1');
+                        }
                     }
+                }
+                if (segment.freezeAfterLanding !== undefined
+                    && (typeof segment.freezeAfterLanding !== 'boolean'
+                        || segment.arrivalMode !== 'orbit-landing')) {
+                    pushError(errors, `${segmentPath}.freezeAfterLanding`, 'ожидался флаг остановки сцены после посадки');
                 }
                 if (segment.encounters !== undefined) {
                     if (!Array.isArray(segment.encounters) || segment.encounters.length < 2) {
