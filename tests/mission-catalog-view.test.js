@@ -28,7 +28,7 @@ test('фильтры совпадают с утверждёнными групп
 test('из каталога запускаются готовые околоземные, лунные и межпланетные траектории', () => {
     assert.deepEqual(
         missions.filter(view.isSimulationReady).map(mission => mission.id),
-        ['sputnik-1', 'vostok-1', 'vostok-6', 'voskhod-2', 'luna-2', 'luna-9', 'apollo-11', 'apollo-13', 'luna-17-lunokhod-1', 'mariner-2', 'venera-7', 'mars-3', 'mariner-10', 'viking-1']
+        ['sputnik-1', 'vostok-1', 'vostok-6', 'voskhod-2', 'luna-2', 'luna-9', 'apollo-11', 'apollo-13', 'luna-17-lunokhod-1', 'mariner-2', 'venera-7', 'mars-3', 'mariner-10', 'viking-1', 'voyager-1', 'voyager-2']
     );
 
     const ready = structuredClone(missions[0]);

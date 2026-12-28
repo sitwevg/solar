@@ -7,14 +7,15 @@
         && typeof module === 'object'
         && module.exports;
     const schema = isNode ? require('../core/mission-schema.js') : root.SolarMissionSchema;
-    const catalog = factory(schema);
+    const voyager = isNode ? require('./voyager-ephemerides.js') : root.SolarVoyagerEphemerides;
+    const catalog = factory(schema, voyager);
 
     if (isNode) {
         module.exports = catalog;
     } else {
         root.SolarMissionCatalog = catalog;
     }
-}(typeof globalThis !== 'undefined' ? globalThis : this, function createMissionCatalog(schema) {
+}(typeof globalThis !== 'undefined' ? globalThis : this, function createMissionCatalog(schema, voyager) {
     'use strict';
 
     if (!schema) throw new Error('SolarMissionSchema должен быть загружен до каталога миссий.');
@@ -56,6 +57,66 @@
             startDate, endDate, ...options
         }]
     });
+
+    function voyagerFlight(id, flybys, crossing, crossingProgress, chapters) {
+        const states = voyager.states[id];
+        const today = new Date();
+        const finalTime = Math.min(today.getTime(), states.at(-1)[0] * 1000);
+        const startDate = new Date(states[0][0] * 1000).toISOString();
+        const endDate = new Date(finalTime).toISOString();
+        const encounters = flybys.map(([body, name, date, progress, radiusKm]) => {
+            const points = voyager.flybys[date];
+            const closestApproachKm = Math.round(Math.hypot(...points[24]) * 149597870.7 - radiusKm);
+            return { body, name, date, progress, radiusKm, closestApproachKm, points };
+        });
+        const first = encounters[0];
+        const observations = chapters.flatMap(([anchor]) => typeof anchor === 'object' ? [anchor] : []);
+        const boundaryDate = crossing + 'T00:00:00Z';
+        const timeline = [
+            { date: startDate, progress: 0 },
+            ...[[1, .035], [7, .07], [30, .12]].map(([days, progress]) => ({
+                date: new Date(Date.parse(startDate) + days * 86400000).toISOString(), progress
+            })),
+            ...encounters.flatMap(({ date, progress }) => [-14, 0, 14].map(days => ({
+                date: new Date(Date.parse(date) + days * 86400000).toISOString(),
+                progress: progress + days * .002
+            }))),
+            ...observations.map(({ date, progress }) => ({ date, progress })),
+            { date: boundaryDate, progress: crossingProgress },
+            { date: endDate, progress: 1 }
+        ];
+        return {
+            dataStatus: 'trajectory-ready',
+            simulationStory: chapters.map(([, text]) => text),
+            simulationStoryProgress: chapters.map(([anchor]) => {
+                if (anchor === 'heliopause') return crossingProgress;
+                if (typeof anchor === 'object') return anchor.progress;
+                return typeof anchor === 'number' ? anchor : encounters.find(item => item.body === anchor).progress;
+            }),
+            result: 'Планетная программа выполнена. Аппарат пересёк гелиопаузу и продолжает путь в межзвёздном пространстве.',
+            vehicle: vehicle(id === 'voyager-1' ? 'Voyager 1' : 'Voyager 2', 'Автоматическая межпланетная станция', 722, [
+                'Антенна диаметром 3,7 метра передаёт данные на Землю.',
+                'Три радиоизотопных генератора вырабатывают электричество вдали от Солнца.',
+                'На борту есть «Золотая пластинка» с записями о Земле.'
+            ], 'spacecraft/voyager.jpg', 'Устройство станции Voyager. Иллюстрация NASA/JPL-Caltech'),
+            events: [
+                event('launch', 'launch', startDate.slice(0, 10), 'Запуск', 0),
+                ...encounters.map(item => event(item.body.toLowerCase() + '-flyby', 'gravity-assist',
+                    item.date, 'Пролёт: ' + item.name, item.progress)),
+                ...observations.map(item => event(item.id, 'science-observation', item.date, item.title, item.progress)),
+                event('heliopause', 'boundary-crossing', boundaryDate, 'Пересечение гелиопаузы', crossingProgress),
+                event('current', 'science-observation', endDate, 'Положение на дату просмотра', 1)
+            ],
+            trajectory: heliocentricTransferTrajectory(startDate, endDate, {
+                originBody: 'Earth', targetBody: first.body, arrivalMode: 'flyby',
+                departureProgress: 0, encounterProgress: first.progress,
+                closestApproachKm: first.closestApproachKm, targetRadiusKm: first.radiusKm,
+                closestApproachReference: 'surface', presentationKmPerAu: 200000,
+                presentationOriginOffsetAu: .026, presentationClosestApproachAu: .003,
+                ephemeris: { states, crossingProgress }, encounters, timeline
+            })
+        };
+    }
 
     function mission(data) {
         return Object.freeze({
@@ -885,8 +946,19 @@
                 'После завершения основной программы Voyager 1 продолжил измерять среду на окраине владений солнечного ветра. 25 августа 2012 года он пересёк гелиопаузу и первым из созданных человеком аппаратов вошёл в межзвёздное пространство. На борту находится «Золотая пластинка» с изображениями и звуками Земли, а связь с аппаратом поддерживается благодаря энергии радиоизотопных генераторов.'
             ],
             targets: [target('earth', 'Земля', 'earth', 'origin'), target('jupiter', 'Юпитер', 'planet', 'flyby'), target('saturn', 'Сатурн', 'planet', 'gravity-assist'), target('heliopause', 'Гелиопауза', 'region', 'primary')],
-            events: [event('launch', 'launch', '1977-09-05', 'Запуск'), event('jupiter-flyby', 'flyby', '1979-03-05', 'Пролёт у Юпитера'), event('saturn-flyby', 'gravity-assist', '1980-11-12', 'Пролёт у Сатурна и уход из плоскости планет'), event('heliopause', 'boundary-crossing', '2012-08-25', 'Выход за гелиопаузу')],
-            sources: [source('nasa-voyager-1', 'Voyager 1', 'NASA Science', 'https://science.nasa.gov/mission/voyager/voyager-1/')]
+            ...voyagerFlight('voyager-1', [
+                ['Jupiter', 'Юпитер', '1979-03-05T12:05:00Z', .34, 71492],
+                ['Saturn', 'Сатурн', '1980-11-12T23:46:00Z', .58, 60268]
+            ], '2012-08-25', .84, [
+                [0, 'В сентябре 1977 года Voyager 1 стартовал с мыса Канаверал. Его близнец уже был в пути, но более быстрый маршрут позволил Voyager 1 обогнать его ещё до Юпитера.'],
+                [.23, 'При подлёте к Юпитеру камеры снимали планету примерно раз в полторы минуты. Из этих кадров собрали фильм: на нём видно, как облака обтекают Большое Красное Пятно и закручиваются в вихри.'],
+                ['Jupiter', 'Вблизи Юпитера Voyager 1 обнаружил тонкое кольцо и два маленьких спутника, Метиду и Фиву. На снимках Ио заметили выброс над краем диска. Он оказался шлейфом действующего вулкана — первого, обнаруженного за пределами Земли.'],
+                ['Saturn', 'На снимках Сатурна широкие кольца распались на множество тонких колечек. Рядом с узким кольцом F обнаружились два маленьких спутника: их притяжение помогает удерживать частицы кольца. Одной из главных целей был Титан. Его поверхность скрывала плотная дымка, но приборы показали, что атмосфера спутника состоит в основном из азота. После пролёта Сатурна аппарат ушёл к северу от плоскости планет.'],
+                [{ id: 'pale-blue-dot', title: 'Снимок «Бледная голубая точка»', date: '1990-02-14T00:00:00Z', progress: .72 },
+                 '14 февраля 1990 года Voyager 1 ненадолго повернул камеры к планетам. С расстояния около шести миллиардов километров Земля заняла на снимке меньше пикселя. Этот кадр получил название «Бледная голубая точка».'],
+                ['heliopause', 'В августе 2012 года приборы зарегистрировали переход в межзвёздную среду на расстоянии около 122 а.е. от Солнца — это примерно 18,3 млрд километров. Теперь радиосигналу от аппарата до Земли требуется около суток.']
+            ]),
+            sources: [source('nasa-voyager-1', 'Voyager 1', 'NASA Science', 'https://science.nasa.gov/mission/voyager/voyager-1/'), source('horizons', 'Эфемериды Horizons', 'NASA/JPL', 'https://ssd.jpl.nasa.gov/horizons/'), source('voyager-image', 'Иллюстрация аппарата', 'NASA/JPL-Caltech', 'https://www.jpl.nasa.gov/images/pia14111-model-of-voyager-artist-concept/')]
         }),
         mission({
             id: 'voyager-2', name: 'Voyager 2', launchDate: '1977-08-20', endDate: null,
@@ -896,11 +968,23 @@
             objective: 'Выполнить редкий тур по планетам-гигантам и исследовать границы гелиосферы.',
             story: [
                 'Voyager 2 отправился в путь на две недели раньше Voyager 1 и воспользовался редким взаимным расположением внешних планет. Гравитационные манёвры последовательно передавали его от Юпитера к Сатурну, Урану и Нептуну. Он остаётся единственным аппаратом, побывавшим у обоих ледяных гигантов и увидевшим их кольца, спутники и атмосферы вблизи.',
-                'После пролёта Нептуна в 1989 году его спутник Тритон изменил траекторию аппарата и увёл её вниз от плоскости планет. 5 ноября 2018 года Voyager 2 пересёк гелиопаузу и стал вторым действующим посланником человечества в межзвёздной среде. Его путь особенно ценен тем, что он вышел из гелиосферы в другом направлении и передал прямые измерения работающими приборами.'
+                'После пролёта Нептуна в 1989 году гравитация планеты направила аппарат к Тритону и дальше на юг от плоскости планет. 5 ноября 2018 года Voyager 2 пересёк гелиопаузу и стал вторым действующим посланником человечества в межзвёздной среде. Его путь особенно ценен тем, что он вышел из гелиосферы в другом направлении и передал прямые измерения работающими приборами.'
             ],
             targets: [target('earth', 'Земля', 'earth', 'origin'), target('jupiter', 'Юпитер', 'planet', 'gravity-assist'), target('saturn', 'Сатурн', 'planet', 'gravity-assist'), target('uranus', 'Уран', 'planet', 'gravity-assist'), target('neptune', 'Нептун', 'planet', 'gravity-assist'), target('heliopause', 'Гелиопауза', 'region', 'primary')],
-            events: [event('launch', 'launch', '1977-08-20', 'Запуск'), event('jupiter-flyby', 'gravity-assist', '1979-07-09', 'Пролёт у Юпитера'), event('saturn-flyby', 'gravity-assist', '1981-08-25', 'Пролёт у Сатурна'), event('uranus-flyby', 'gravity-assist', '1986-01-24', 'Пролёт у Урана'), event('neptune-flyby', 'gravity-assist', '1989-08-25', 'Пролёт у Нептуна'), event('heliopause', 'boundary-crossing', '2018-11-05', 'Выход за гелиопаузу')],
-            sources: [source('nasa-voyager-2', 'Voyager 2', 'NASA Science', 'https://science.nasa.gov/mission/voyager/voyager-2/')]
+            ...voyagerFlight('voyager-2', [
+                ['Jupiter', 'Юпитер', '1979-07-09T22:29:00Z', .30, 71492],
+                ['Saturn', 'Сатурн', '1981-08-26T03:24:57Z', .46, 60268],
+                ['Uranus', 'Уран', '1986-01-24T17:59:00Z', .61, 25559],
+                ['Neptune', 'Нептун', '1989-08-25T03:56:00Z', .76, 24764]
+            ], '2018-11-05', .89, [
+                [0, 'Voyager 2 стартовал первым. Редкое расположение четырёх гигантов позволяло использовать их притяжение для перелётов. Маршрут спланировали так, чтобы после Юпитера и Сатурна сохранить возможность лететь дальше.'],
+                ['Jupiter', 'У Юпитера Voyager 2 прошёл ближе к Европе, чем его близнец. На снимках ледяного спутника видны длинные тёмные полосы, пересекающие друг друга. Вместе два аппарата помогли составить карты большей части поверхности Ганимеда и Каллисто.'],
+                ['Saturn', 'У Сатурна станция снимала тонкие структуры колец. Когда она пересекала их плоскость, приборы регистрировали удары пылинок, а двигатели ориентации удерживали аппарат в нужном положении.'],
+                ['Uranus', 'Через четыре с половиной года Voyager 2 подошёл к Урану. Он открыл новые кольца и спутники, а на снимках Миранды оказались огромные уступы и участки рельефа разного возраста.'],
+                ['Neptune', 'У Нептуна камеры увидели тёмные вихри. Станция прошла над северным полюсом, а гравитация планеты направила её на встречу с Тритоном и далее к югу от плоскости планет. На Тритоне обнаружили выбросы азота.'],
+                ['heliopause', 'В ноябре 2018 года станция пересекла гелиопаузу примерно в 119 а.е. от Солнца — это около 17,8 млрд километров. Её плазменный прибор помог измерить смену среды непосредственно: поток солнечного ветра резко ослаб.']
+            ]),
+            sources: [source('nasa-voyager-2', 'Voyager 2', 'NASA Science', 'https://science.nasa.gov/mission/voyager/voyager-2/'), source('horizons', 'Эфемериды Horizons', 'NASA/JPL', 'https://ssd.jpl.nasa.gov/horizons/'), source('voyager-image', 'Иллюстрация аппарата', 'NASA/JPL-Caltech', 'https://www.jpl.nasa.gov/images/pia14111-model-of-voyager-artist-concept/')]
         }),
         mission({
             id: 'cassini-huygens', name: 'Cassini–Huygens', launchDate: '1997-10-15', endDate: '2017-09-15',

@@ -9,7 +9,7 @@ const simulation = require('../src/core/mission-simulation.js');
 const earthOrbitIds = ['sputnik-1', 'vostok-1', 'vostok-6', 'voskhod-2'];
 const lunarIds = ['luna-2', 'luna-9', 'apollo-11', 'apollo-13', 'luna-17-lunokhod-1'];
 const interplanetaryIds = ['mariner-2', 'venera-7', 'mars-3', 'mariner-10', 'viking-1'];
-const readyIds = [...earthOrbitIds, ...lunarIds, ...interplanetaryIds];
+const readyIds = [...earthOrbitIds, ...lunarIds, ...interplanetaryIds, 'voyager-1', 'voyager-2'];
 
 test('готовые миссии показывают подпись при возвращении, посадке или пролёте', () => {
     const encounters = [
@@ -29,7 +29,9 @@ test('готовые миссии показывают подпись при в�
         ['mariner-10', .88, 'Mercury', 'Пролёт', 327],
         ['venera-7', .94, 'Venus', 'На поверхности'],
         ['mars-3', .73, 'Mars', 'На поверхности'],
-        ['viking-1', .54, 'Mars', 'Выход на орбиту', 1500]
+        ['viking-1', .54, 'Mars', 'Выход на орбиту', 1500],
+        ['voyager-1', .34, 'Jupiter', 'Пролёт', 276944],
+        ['voyager-2', .76, 'Neptune', 'Пролёт', 4476]
     ];
     assert.deepEqual(new Set(encounters.map(([id]) => id)), new Set(readyIds));
     for (const [id, progress, body, label, altitudeKm] of encounters) {
@@ -40,7 +42,7 @@ test('готовые миссии показывают подпись при в�
     }
 });
 
-test('подготовлены четыре околоземные, пять лунных и пять межпланетных миссий', () => {
+test('подготовлены четыре околоземные, пять лунных и семь межпланетных миссий', () => {
     const ready = missions.filter(mission => mission.dataStatus === 'trajectory-ready');
     assert.deepEqual(ready.map(mission => mission.id), readyIds);
     ready.forEach(mission => {
@@ -950,4 +952,101 @@ test('ключевые события появляются в заданной �
     assert.equal(simulation.currentEventAtProgress(sputnik, 1).id, 'mission-end');
     assert.equal(simulation.currentEventAtProgress(voskhod, 0.062).id, 'first-eva');
     assert.equal(simulation.currentEventAtProgress(voskhod, 0.08).id, 'eva-end');
+});
+
+test('Voyager воспроизводят встречи JPL, пересекают гелиопаузу и расходятся по разные стороны эклиптики', () => {
+    for (const [id, bodies, boundaryDay, boundaryAu, hemisphere] of [
+        ['voyager-1', ['Jupiter', 'Saturn'], '2012-08-25', 122, 1],
+        ['voyager-2', ['Jupiter', 'Saturn', 'Uranus', 'Neptune'], '2018-11-05', 119, -1]
+    ]) {
+        const mission = missions.find(item => item.id === id);
+        const segment = simulation.heliocentricTransferSegment(mission);
+        assert.deepEqual(segment.encounters.map(item => item.body), bodies);
+        for (const encounter of segment.encounters) {
+            assert.equal(simulation.missionDateAtProgress(mission, encounter.progress).getTime(), Date.parse(encounter.date));
+            const position = simulation.positionAtProgress(mission, encounter.progress);
+            const planet = simulation.heliocentricBodyPosition(mission, encounter.body, encounter.progress);
+            assert.ok(Math.hypot(position.x - planet.x, position.y - planet.y, position.z - planet.z) < .006);
+            const diagram = simulation.flybyCloseup(mission, encounter.progress);
+            assert.equal(diagram.points.length, 49);
+            assert.equal(Math.round(Math.hypot(diagram.closest.x, diagram.closest.y, diagram.closest.z)
+                - diagram.radiusKm), diagram.altitudeKm);
+        }
+        const crossing = segment.ephemeris.crossingProgress;
+        assert.equal(simulation.missionDateAtProgress(mission, crossing).toISOString().slice(0, 10), boundaryDay);
+        assert.equal(simulation.heliocentricKeyEvent(mission, crossing).id, 'heliopause');
+        const boundary = simulation.positionAtProgress(mission, crossing);
+        assert.equal(Math.round(Math.hypot(boundary.x, boundary.y, boundary.z)), boundaryAu);
+        const end = simulation.positionAtProgress(mission, 1);
+        assert.equal(end.phase, 'interstellar-cruise');
+        assert.equal(Math.sign(end.z), hemisphere);
+        assert.ok(Math.hypot(end.x, end.y, end.z) > boundaryAu);
+        assert.equal(mission.endDate, null);
+    }
+});
+
+test('обзор Voyager удерживает аппарат в кадре и сохраняет просвет у всех планет', () => {
+    for (const id of ['voyager-1', 'voyager-2']) {
+        const mission = missions.find(item => item.id === id);
+        const segment = simulation.heliocentricTransferSegment(mission);
+        assert.equal(simulation.missionDateAtProgress(mission, .035)
+            - simulation.missionDateAtProgress(mission, 0), 86400000);
+        for (let index = 0; index <= 1000; index += 1) {
+            const progress = index / 1000;
+            const craft = simulation.heliocentricDisplayPosition(mission, progress);
+            const camera = simulation.heliocentricCameraState(mission, progress, 1.8);
+            assert.ok(Math.hypot(craft.x - camera.x, craft.y - camera.y) * camera.zoom * .26 < .25);
+            if (index > 0) {
+                assert.ok(simulation.missionDateAtProgress(mission, progress)
+                    >= simulation.missionDateAtProgress(mission, (index - 1) / 1000));
+            }
+        }
+        for (const encounter of segment.encounters) {
+            for (let step = -200; step <= 200; step += 1) {
+                const progress = encounter.progress + step / 5000;
+                const planet = simulation.heliocentricBodyPosition(mission, encounter.body, progress);
+                const craft = simulation.heliocentricDisplayPosition(mission, progress);
+                const distance = Math.hypot(craft.x - planet.x, craft.y - planet.y);
+                assert.ok(distance > simulation.ephemerisDisplayPlanetRadius(mission, encounter.body, progress, 100) / 100,
+                    id + ' ' + encounter.body + ' ' + progress);
+            }
+            const before = simulation.heliocentricDisplayPosition(mission, encounter.progress - .00001);
+            const middle = simulation.heliocentricDisplayPosition(mission, encounter.progress);
+            const after = simulation.heliocentricDisplayPosition(mission, encounter.progress + .00001);
+            const inbound = [middle.x - before.x, middle.y - before.y];
+            const outbound = [after.x - middle.x, after.y - middle.y];
+            assert.ok((inbound[0] * outbound[0] + inbound[1] * outbound[1])
+                / (Math.hypot(...inbound) * Math.hypot(...outbound)) > .999);
+        }
+    }
+});
+
+test('обе миссии Voyager держат крупный план на пролёте, а после показа доступен масштаб внутренних орбит', () => {
+    const zoom = (mission, progress) => simulation.heliocentricCameraState(mission, progress).zoom;
+    for (const id of ['voyager-1', 'voyager-2']) {
+        const mission = missions.find(item => item.id === id);
+        const { encounters } = simulation.heliocentricTransferSegment(mission);
+        for (const encounter of encounters) {
+            assert.equal(zoom(mission, encounter.progress - .025), 1.8);
+            assert.equal(zoom(mission, encounter.progress + .025), 1.8);
+        }
+        const midpoint = (encounters[0].progress + encounters[1].progress) / 2;
+        assert.ok(zoom(mission, midpoint) < zoom(mission, encounters[0].progress));
+    }
+    for (const mission of missions.filter(simulation.heliocentricTransferSegment)) {
+        const progress = simulation.visualProgressAtProgress(mission, 1);
+        const normal = simulation.heliocentricCameraState(mission, progress, 1000);
+        const review = simulation.heliocentricCameraState(mission, progress, 1000, true);
+        assert.equal(normal.zoom, normal.automaticZoom * 1.8);
+        assert.ok(Math.abs(review.zoom - 8) < 1e-10);
+    }
+});
+
+test('снимок Voyager 1 привязан к дате съёмки и абзацу рассказа', () => {
+    const mission = missions.find(item => item.id === 'voyager-1');
+    const photo = mission.events.find(item => item.id === 'pale-blue-dot');
+    assert.equal(simulation.missionDateAtProgress(mission, photo.simulationProgress).toISOString(),
+        '1990-02-14T00:00:00.000Z');
+    assert.match(mission.simulationStory[mission.simulationStoryProgress.indexOf(photo.simulationProgress)], /14 февраля 1990/);
+    assert.equal(simulation.heliocentricKeyEvent(mission, photo.simulationProgress).id, photo.id);
 });

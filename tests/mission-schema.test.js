@@ -22,7 +22,7 @@ test('готовые симуляции имеют отдельный расши
     missions.filter((mission) => mission.dataStatus === 'trajectory-ready').forEach((mission) => {
         assert.ok(mission.simulationStory.length >= 4 && mission.simulationStory.length <= 6, mission.id);
         mission.simulationStory.forEach((paragraph) => assert.ok(paragraph.length >= 120, `${mission.id}: короткий фрагмент`));
-        assert.match(mission.vehicle.image, /^spacecraft\/.+\.png$/);
+        assert.match(mission.vehicle.image, /^spacecraft\/.+\.(?:png|jpg)$/);
         assert.ok(mission.vehicle.imageAlt.length > 10);
     });
 });
@@ -158,4 +158,19 @@ test('схема проверяет опорные точки межпланет
     assert.ok(result.errors.some(error => error.includes('presentationOriginOffsetAu')));
     assert.ok(result.errors.some(error => error.includes('presentationClosestApproachAu')));
     assert.ok(result.errors.some(error => error.includes('шкала должна идти от 0 до 1')));
+});
+
+test('рассказы Voyager синхронизированы с каждым пролётом и гелиопаузой', () => {
+    for (const id of ['voyager-1', 'voyager-2']) {
+        const mission = missions.find(item => item.id === id);
+        const chapters = mission.simulationStoryProgress;
+        assert.equal(chapters.length, mission.simulationStory.length);
+        assert.equal(chapters[0], 0);
+        assert.ok(chapters.every((point, index) => !index || point > chapters[index - 1]));
+        for (const event of mission.events.filter(item =>
+            ['gravity-assist', 'boundary-crossing'].includes(item.type))) {
+            const chapter = mission.simulationStory[chapters.indexOf(event.simulationProgress)];
+            assert.ok(chapter, event.title);
+        }
+    }
 });

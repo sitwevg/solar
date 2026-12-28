@@ -30,7 +30,11 @@
     const trackedFlybyCache = new WeakMap();
     const flybyCloseupCache = new WeakMap();
     const trackedMapCache = new WeakMap();
-    const INNER_PLANET_RADII_KM = Object.freeze({ Mercury: 2439.7, Venus: 6051.8, Earth: 6371, Mars: 3389.5 });
+    const ephemerisFlybyCache = new WeakMap();
+    const PLANET_RADII_KM = Object.freeze({
+        Mercury: 2439.7, Venus: 6051.8, Earth: 6371, Mars: 3389.5,
+        Jupiter: 71492, Saturn: 60268, Uranus: 25559, Neptune: 24764
+    });
     const KEY_EVENT_TYPES = new Set([
         'departure-burn', 'course-correction', 'orbit-insertion', 'gravity-assist', 'flyby',
         'atmospheric-entry', 'landing', 'science-observation', 'loss-of-contact', 'mission-end', 'boundary-crossing'
@@ -88,6 +92,19 @@
         const upper = timeline[upperIndex];
         const lower = timeline[upperIndex - 1];
         const local = (shownProgress - lower.progress) / Math.max(1e-9, upper.progress - lower.progress);
+        if (segment.ephemeris) {
+            const slope = (a, b) => (Date.parse(b.date) - Date.parse(a.date)) / (b.progress - a.progress);
+            const harmonicMean = (a, b) => 2 * a * b / (a + b);
+            const speed = slope(lower, upper);
+            const incoming = upperIndex > 1 ? harmonicMean(slope(timeline[upperIndex - 2], lower), speed) : speed;
+            const outgoing = upperIndex < timeline.length - 1
+                ? harmonicMean(speed, slope(upper, timeline[upperIndex + 1])) : speed;
+            const span = upper.progress - lower.progress;
+            const elapsed = local ** 2 * (3 - 2 * local) * (Date.parse(upper.date) - Date.parse(lower.date))
+                + local * (1 - local) ** 2 * span * incoming
+                - local ** 2 * (1 - local) * span * outgoing;
+            return new Date(Date.parse(lower.date) + elapsed);
+        }
         const timeFraction = upper.easeInToEvent ? local * (2 - local) : local;
         return new Date(Date.parse(lower.date) + (Date.parse(upper.date) - Date.parse(lower.date)) * timeFraction);
     }
@@ -207,8 +224,11 @@
     }
 
     function heliocentricBodyPosition(mission, body, progress) {
+        return heliocentricBodyAtDate(body, missionDateAtProgress(mission, progress));
+    }
+
+    function heliocentricBodyAtDate(body, date) {
         if (!Astronomy?.HelioVector || !EQJ_TO_ECL) return { x: 0, y: 0, z: 0 };
-        const date = missionDateAtProgress(mission, progress);
         const equatorial = Astronomy.HelioVector(Astronomy.Body[body], date);
         const ecliptic = Astronomy.RotateVector(EQJ_TO_ECL, equatorial);
         return { x: ecliptic.x, y: ecliptic.y, z: ecliptic.z };
@@ -407,7 +427,7 @@
     }
 
     function innerPlanetDisplayRadius(body, pixelsPerAu, kmPerAu) {
-        return INNER_PLANET_RADII_KM[body] / kmPerAu * pixelsPerAu;
+        return PLANET_RADII_KM[body] / kmPerAu * pixelsPerAu;
     }
 
     function approachMarkerScale(distancePx, planetRadiusPx) {
@@ -457,9 +477,81 @@
         }
     }
 
+    function ephemerisPlanetRadius(body) {
+        return .035 + .045 * Math.sqrt(PLANET_RADII_KM[body] / PLANET_RADII_KM.Jupiter);
+    }
+
+    function ephemerisFlybyArcs(mission, segment) {
+        if (!ephemerisFlybyCache.has(mission)) {
+            const sample = date => sampleEphemeris(segment.ephemeris.states, new Date(date));
+            const arcs = segment.encounters.map(encounter => {
+                const date = Date.parse(encounter.date);
+                const startTime = date - 14 * DAY_MS;
+                const endTime = date + 14 * DAY_MS;
+                const duration = endTime - startTime;
+                const tangent = time => vectorScale(
+                    vectorSubtract(sample(time + 60000), sample(time - 60000)), duration / 120000
+                );
+                const arc = {
+                    body: encounter.body, progress: encounter.progress,
+                    startTime, endTime, start: sample(startTime), end: sample(endTime),
+                    incoming: tangent(startTime), outgoing: tangent(endTime)
+                };
+                let clearance = Infinity;
+                for (let index = 0; index <= 256; index += 1) {
+                    const time = startTime + duration * index / 256;
+                    const craft = pointOnFlybyArc(arc, time);
+                    const planet = heliocentricBodyAtDate(arc.body, new Date(time));
+                    clearance = Math.min(clearance, Math.hypot(craft.x - planet.x, craft.y - planet.y));
+                }
+                return { ...arc, clearance };
+            });
+            ephemerisFlybyCache.set(mission, arcs);
+        }
+        return ephemerisFlybyCache.get(mission);
+    }
+
+    function pointOnFlybyArc(arc, date) {
+        const t = (date - arc.startTime) / (arc.endTime - arc.startTime);
+        return vectorAdd(
+            vectorAdd(vectorScale(arc.start, (1 + 2 * t) * (1 - t) ** 2),
+                vectorScale(arc.incoming, t * (1 - t) ** 2)),
+            vectorAdd(vectorScale(arc.end, t ** 2 * (3 - 2 * t)),
+                vectorScale(arc.outgoing, t ** 2 * (t - 1)))
+        );
+    }
+
+    function ephemerisDisplayPlanetRadius(mission, body, progress, pixelsPerAu) {
+        const baseRadius = Math.max(1.6, Math.min(body === 'Earth' ? 8 : 12,
+            ephemerisPlanetRadius(body) * pixelsPerAu));
+        const segment = heliocentricTransferSegment(mission);
+        const arc = ephemerisFlybyArcs(mission, segment).find(item => item.body === body);
+        if (!arc) return baseRadius;
+        const remaining = clamp((.09 - Math.abs(progress - arc.progress)) / .045, 0, 1);
+        const weight = remaining ** 2 * (3 - 2 * remaining);
+        const flybyRadius = Math.min(baseRadius, arc.clearance * pixelsPerAu * .7);
+        return baseRadius + (flybyRadius - baseRadius) * weight;
+    }
+
     function heliocentricDisplayPosition(mission, progress) {
         const segment = heliocentricTransferSegment(mission);
         const craft = positionAtProgress(mission, progress);
+        if (segment?.ephemeris && progress < .015) {
+            const earth = heliocentricBodyPosition(mission, segment.originBody, progress);
+            const startEarth = heliocentricBodyPosition(mission, segment.originBody, 0);
+            const start = segment.ephemeris.states[0];
+            const direction = planarDirection(vectorSubtract({ x: start[1], y: start[2] }, startEarth));
+            const offset = vectorSubtract(craft, earth);
+            const gap = Math.max(0, segment.presentationOriginOffsetAu - Math.hypot(offset.x, offset.y));
+            const blend = clamp(1 - progress / .015, 0, 1) ** 2;
+            return { ...craft, x: craft.x + direction.x * gap * blend, y: craft.y + direction.y * gap * blend };
+        }
+        if (segment?.ephemeris) {
+            const date = missionDateAtProgress(mission, progress).getTime();
+            const arc = ephemerisFlybyArcs(mission, segment).find(item => date > item.startTime && date < item.endTime);
+            if (!arc) return craft;
+            return { ...craft, ...pointOnFlybyArc(arc, date) };
+        }
         if (!segment?.trackedFlyby) return craft;
         if (!trackedMapCache.has(mission)) {
             const physicalRadius = (segment.closestApproachKm + segment.targetRadiusKm) / AU_KM;
@@ -508,7 +600,9 @@
         const cache = flybyCloseupCache.get(mission);
         if (cache.has(progress)) return cache.get(progress);
         const date = missionDateAtProgress(mission, progress).getTime();
-        const points = tracked
+        const points = encounter?.points
+            ? encounter.points.map(([x, y, z]) => vectorScale({ x, y, z }, AU_KM))
+            : tracked
             ? Array.from({ length: 49 }, (_, index) => {
                 const at = date + (index - 24) * 5 * 60000;
                 const equatorial = Astronomy.HelioVector(Astronomy.Body[segment.targetBody], new Date(at));
@@ -759,10 +853,37 @@
         return solution;
     }
 
+    function sampleEphemeris(states, date) {
+        const seconds = date.getTime() / 1000;
+        let lower = 0;
+        let upper = states.length - 1;
+        while (upper - lower > 1) {
+            const middle = Math.floor((lower + upper) / 2);
+            if (states[middle][0] <= seconds) lower = middle;
+            else upper = middle;
+        }
+        const start = states[lower];
+        const end = states[upper];
+        const duration = (end[0] - start[0]) / 86400;
+        const t = clamp((seconds - start[0]) / (end[0] - start[0]), 0, 1);
+        // Cubic Hermite interpolation preserves the supplied position and velocity at each knot.
+        const position = index => (2 * t ** 3 - 3 * t ** 2 + 1) * start[index]
+            + (t ** 3 - 2 * t ** 2 + t) * start[index + 3] * duration
+            + (-2 * t ** 3 + 3 * t ** 2) * end[index]
+            + (t ** 3 - t ** 2) * end[index + 3] * duration;
+        return { x: position(1), y: position(2), z: position(3) };
+    }
+
     function heliocentricRawPosition(mission, progress) {
         const segment = heliocentricTransferSegment(mission);
         if (!segment) return null;
         const shownProgress = clamp(progress, 0, 1);
+        if (segment.ephemeris) {
+            const date = missionDateAtProgress(mission, shownProgress);
+            const phase = shownProgress >= segment.ephemeris.crossingProgress
+                ? 'interstellar-cruise' : 'interplanetary-cruise';
+            return { ...sampleEphemeris(segment.ephemeris.states, date), phase };
+        }
         if (Array.isArray(segment.encounters) && segment.encounters.length) {
             const point = heliocentricTourPosition(mission, shownProgress);
             const nearest = segment.encounters.reduce((best, encounter) => (
@@ -908,7 +1029,40 @@
         return samples.map(sample => secondaryOrbiterOffsetAtProgress(mission, sample));
     }
 
-    function heliocentricCameraState(mission, progress, manualZoom = 1) {
+    function ephemerisCameraZoom(segment, progress, smoothstep) {
+        const encounters = segment.encounters;
+        const nextIndex = encounters.findIndex(encounter => encounter.progress >= progress);
+        const first = encounters[0].progress;
+        const last = encounters.at(-1).progress;
+        const flybyZoom = 1.8;
+        // Hold the close framing through the whole encounter, including the last flyby.
+        const hold = .028;
+        if (encounters.some(encounter => Math.abs(progress - encounter.progress) <= hold)) return flybyZoom;
+        const interpolate = (from, to, phase) => from + (to - from) * smoothstep(phase);
+        if (progress <= first) {
+            const phase = progress / (first - hold);
+            return phase <= .5 ? interpolate(2.65, .85, phase * 2)
+                : interpolate(.85, flybyZoom, phase * 2 - 1);
+        }
+        if (nextIndex < 0) {
+            const phase = (progress - last - hold) / (1 - last - hold);
+            return phase < .32 ? interpolate(flybyZoom, .16, phase / .32)
+                : interpolate(.16, .035, (phase - .32) / .68);
+        }
+        const previous = encounters[nextIndex - 1].progress;
+        const next = encounters[nextIndex].progress;
+        const phase = (progress - previous - hold) / (next - previous - 2 * hold);
+        return phase <= .5 ? interpolate(flybyZoom, .45, phase * 2)
+            : interpolate(.45, flybyZoom, phase * 2 - 1);
+    }
+
+    function heliocentricZoomLimits(automaticZoom, completed) {
+        // Use an absolute ceiling in review mode so a distant final overview
+        // can still zoom back to the full detail of the departure scene.
+        return { min: .5, max: completed ? Math.max(1.8, 8 / automaticZoom) : 1.8 };
+    }
+
+    function heliocentricCameraState(mission, progress, manualZoom = 1, completed = false) {
         const segment = heliocentricTransferSegment(mission);
         if (!segment) return null;
         const shownProgress = clamp(progress, 0, 1);
@@ -925,14 +1079,18 @@
             const centering = smoothstep((shownProgress - firstEncounter) / .025);
             craft = vectorAdd(target, vectorScale(insertionOffset, 1 - centering));
         }
-        const followProgress = smoothstep(shownProgress / Math.min(.27, firstEncounter * .75));
+        const followProgress = smoothstep(shownProgress / (segment.ephemeris
+            ? .07 : Math.min(.27, firstEncounter * .75)));
         const zoomOut = smoothstep(shownProgress / Math.min(.36, firstEncounter));
+        const zoom = segment.ephemeris ? ephemerisCameraZoom(segment, shownProgress, smoothstep)
+            : 6 - zoomOut * 3;
+        const limits = heliocentricZoomLimits(zoom, completed);
         return Object.freeze({
             x: earth.x + (craft.x - earth.x) * followProgress,
             y: earth.y + (craft.y - earth.y) * followProgress,
             z: earth.z + (craft.z - earth.z) * followProgress,
-            automaticZoom: 6 - zoomOut * 3,
-            zoom: (6 - zoomOut * 3) * clamp(manualZoom, .5, 1.8),
+            automaticZoom: zoom,
+            zoom: zoom * clamp(manualZoom, limits.min, limits.max),
             followProgress
         });
     }
@@ -1382,8 +1540,8 @@
         presentationDurationSeconds, missionDateAtProgress, positionAtProgress, orbitPath, traveledPath, traveledPathSegments,
         MOON_MEAN_RADIUS_KM,
         currentEvent, currentEventAtProgress,
-        moonPositionAtProgress, heliocentricBodyPosition, heliocentricCameraState, secondaryOrbiterAtProgress, flybyCloseup,
-        heliocentricDisplayPosition, heliocentricKeyEvent, innerPlanetDisplayRadius, approachMarkerScale, approachAnnotation,
+        moonPositionAtProgress, heliocentricBodyPosition, heliocentricCameraState, heliocentricZoomLimits, secondaryOrbiterAtProgress, flybyCloseup,
+        heliocentricDisplayPosition, heliocentricKeyEvent, innerPlanetDisplayRadius, ephemerisDisplayPlanetRadius, approachMarkerScale, approachAnnotation,
         secondaryOrbiterTrail,
         targetOperationOffset, visualProgressAtProgress,
         presentationProgressAtElapsed, elapsedFractionAtPresentationProgress,

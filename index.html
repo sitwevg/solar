@@ -9,11 +9,12 @@
   <script>var exports = {}; var module = { exports: exports };</script>
   <script src="astronomy.js?v=1.0.1"></script>
   <script>var Astronomy = module.exports;</script>
-  <script src="src/core/mission-schema.js?v=0.5.26"></script>
-  <script src="src/data/missions.js?v=0.5.26"></script>
+  <script src="src/core/mission-schema.js?v=0.6.8"></script>
+  <script src="src/data/voyager-ephemerides.js?v=0.6.8"></script>
+  <script src="src/data/missions.js?v=0.6.8"></script>
   <script src="src/core/catalog-bootstrap.js?v=0.1.0"></script>
   <script src="src/core/mission-catalog-view.js?v=0.1.2"></script>
-  <script src="src/core/mission-simulation.js?v=0.5.26"></script>
+  <script src="src/core/mission-simulation.js?v=0.6.8"></script>
   <script src="src/core/space-projection.js?v=0.2.7"></script>
   <link rel="stylesheet" href="src/ui/mission-catalog.css?v=0.1.3">
   <link rel="stylesheet" href="src/ui/mission-simulation.css?v=0.4.6">
@@ -488,7 +489,7 @@
       </div>
       <div id="mission-complete" aria-hidden="true">
         <div id="mission-complete-card">
-          <h2>Полёт завершён</h2>
+          <h2 id="mission-complete-title">Полёт завершён</h2>
           <div id="mission-complete-result"></div>
           <button id="mission-complete-confirm" type="button">← Вернуться к списку миссий</button>
         </div>
@@ -2136,13 +2137,29 @@
       story.style.transform = 'translateY(0)';
     }
 
-    function updateMissionStory(progress) {
+    function updateMissionStory(progress, flightProgress) {
       const viewport = document.getElementById('mission-story-viewport');
       const story = document.getElementById('mission-story-scroll');
       const narrativeProgress = Math.max(0, Math.min(1, progress));
       const startY = viewport.clientHeight * .58;
       const endY = -story.scrollHeight - 8;
-      story.style.transform = `translateY(${startY + (endY - startY) * narrativeProgress}px)`;
+      const chapters = activeMission?.simulationStoryProgress;
+      if (!chapters) {
+        story.style.transform = `translateY(${startY + (endY - startY) * narrativeProgress}px)`;
+        return;
+      }
+
+      const paragraphs = story.querySelectorAll('.mission-story-paragraph');
+      // At closest approach the matching paragraph is near the top, with room to read below.
+      const offsetAt = index => index === 0 ? 0 : index === chapters.length ? endY
+        : viewport.clientHeight * .16 - paragraphs[index].offsetTop;
+      const right = chapters.findIndex(point => point > flightProgress);
+      const next = right < 0 ? chapters.length : right;
+      const previous = next - 1;
+      const duration = (chapters[next] ?? 1) - chapters[previous];
+      const fraction = Math.max(0, Math.min(1, (flightProgress - chapters[previous]) / duration));
+      const position = offsetAt(previous) + (offsetAt(next) - offsetAt(previous)) * fraction;
+      story.style.transform = `translateY(${position}px)`;
     }
 
     function drawApproachAnnotation(ctx, annotation, body, radius, right, bottom) {
@@ -2362,9 +2379,23 @@
 
       // Fill the small view with the close pass while keeping the planet
       // radius, flight path and altitude in the same kilometre scale.
-      const closestRange = Math.hypot(flyby.closest.x, flyby.closest.y);
+      const closestRange = Math.hypot(flyby.closest.x, flyby.closest.y, flyby.closest.z || 0);
       const scale = canvas.height * .36 / closestRange;
-      const project = point => ({ x: center.x + point.x * scale, y: center.y - point.y * scale });
+      // View the encounter in the plane of the closest-position and flight vectors.
+      const range = ['x', 'y', 'z'].map(axis => (flyby.closest[axis] || 0) / closestRange);
+      const from = flyby.points[23];
+      const to = flyby.points[25];
+      const tangent = ['x', 'y', 'z'].map(axis => (to[axis] || 0) - (from[axis] || 0));
+      const alongRange = tangent.reduce((sum, value, index) => sum + value * range[index], 0);
+      const across = tangent.map((value, index) => value - alongRange * range[index]);
+      const acrossLength = Math.hypot(...across) || 1;
+      const project = point => {
+        const xyz = [point.x, point.y, point.z || 0];
+        return {
+          x: center.x + xyz.reduce((sum, value, index) => sum + value * across[index], 0) * scale / acrossLength,
+          y: center.y - xyz.reduce((sum, value, index) => sum + value * range[index], 0) * scale
+        };
+      };
 
       ctx.beginPath();
       flyby.points.forEach((point, index) => {
@@ -2390,23 +2421,26 @@
       ctx.beginPath(); ctx.arc(closest.x, closest.y, Math.min(2.8, 13 * flyby.altitudeKm / closestRange), 0, Math.PI * 2); ctx.fill();
     }
 
+    function heliocentricMissionViewport() {
+      const top = document.getElementById('mission-simulation-header').offsetHeight;
+      const bottom = document.getElementById('mission-story-panel').offsetTop;
+      return { top, bottom, center: { x: window.innerWidth * .5, y: (top + bottom) * .5 } };
+    }
+
     function drawHeliocentricMission(progress, timestamp, storyProgress) {
       const ctx = missionSimulationCtx;
       const width = window.innerWidth;
       const height = window.innerHeight;
-      const mapTop = document.getElementById('mission-simulation-header').offsetHeight;
-      const mapBottom = document.getElementById('mission-story-panel').offsetTop;
-      const viewportCenter = {
-        x: width * .5,
-        y: (mapTop + mapBottom) * .5
-      };
+      const { top: mapTop, bottom: mapBottom, center: viewportCenter } = heliocentricMissionViewport();
       const segment = missionSimulationApi.heliocentricTransferSegment(activeMission);
       const cameraTarget = missionSimulationApi.heliocentricCameraState(
         activeMission,
         progress,
-        missionManualZoom
+        missionManualZoom,
+        missionSimulationComplete
       );
-      const pixelsPerAu = Math.min(width, height) * .26 * cameraTarget.zoom;
+      const mapSize = segment.ephemeris ? Math.min(width, mapBottom - mapTop) : Math.min(width, height);
+      const pixelsPerAu = mapSize * .26 * cameraTarget.zoom;
       const activeEncounter = Array.isArray(segment.encounters) && segment.encounters.length
         ? segment.encounters.reduce((best, encounter) => (
           Math.abs(encounter.progress - progress) < Math.abs(best.progress - progress) ? encounter : best
@@ -2421,9 +2455,11 @@
         x: viewportCenter.x + missionPanX + (point.x - cameraTarget.x) * pixelsPerAu,
         y: viewportCenter.y + missionPanY - (point.y - cameraTarget.y) * pixelsPerAu
       });
-      const bodyDisplayRadius = body => missionSimulationApi.innerPlanetDisplayRadius(
-        body, pixelsPerAu, segment.presentationKmPerAu
-      );
+      const bodyDisplayRadius = body => {
+        const radius = missionSimulationApi.innerPlanetDisplayRadius(body, pixelsPerAu, segment.presentationKmPerAu);
+        if (!segment.ephemeris) return radius;
+        return missionSimulationApi.ephemerisDisplayPlanetRadius(activeMission, body, progress, pixelsPerAu);
+      };
       const currentTarget = (segment.targetOperation || segment.secondaryOrbiter)
         && missionSimulationApi.heliocentricBodyPosition(activeMission, segment.targetBody, progress);
       const appendFlightPath = progresses => {
@@ -2444,8 +2480,28 @@
       };
 
       ensureOrbitPaths();
-      const innerBodies = new Set(['Mercury', 'Venus', 'Earth', 'Mars']);
-      PLANETS.filter(planet => innerBodies.has(planet.body)).forEach(planet => {
+      const visibleBodies = new Set(['Mercury', 'Venus', 'Earth', 'Mars']);
+      if (segment.ephemeris) {
+        for (const body of ['Jupiter', 'Saturn', 'Uranus', 'Neptune']) visibleBodies.add(body);
+        const crossing = missionSimulationApi.positionAtProgress(activeMission, segment.ephemeris.crossingProgress);
+        const sun = screenPoint({ x: 0, y: 0 });
+        const radius = Math.hypot(crossing.x, crossing.y) * pixelsPerAu;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(sun.x, sun.y, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(126,206,235,.35)';
+        ctx.setLineDash([5, 6]);
+        ctx.stroke();
+        ctx.restore();
+        if (Math.abs(progress - segment.ephemeris.crossingProgress) < .035) {
+          const marker = screenPoint(crossing);
+          ctx.fillStyle = '#9bdaee';
+          ctx.textAlign = 'center';
+          ctx.font = '12px sans-serif';
+          ctx.fillText('Гелиопауза', marker.x, marker.y - 16);
+        }
+      }
+      PLANETS.filter(planet => visibleBodies.has(planet.body)).forEach(planet => {
         const orbit = ORBIT_PATHS.get(planet.body);
         if (!orbit?.length) return;
         ctx.beginPath();
@@ -2463,7 +2519,7 @@
 
       const flightEnd = Math.min(progress, segment.targetOperation?.landingProgress
         ?? (segment.arrivalMode === 'landing' ? segment.encounterProgress : 1));
-      const pathSampleCount = Math.max(2, Math.ceil(flightEnd * 540));
+      const pathSampleCount = Math.max(2, Math.ceil(flightEnd * (segment.ephemeris ? 840 : 540)));
       if (flightEnd > 0) {
         const pathProgresses = Array.from({ length: pathSampleCount + 1 },
           (_, index) => flightEnd * index / pathSampleCount);
@@ -2506,9 +2562,19 @@
       }
 
       const vehicle = screenPoint(vehiclePosition);
+      if (segment.ephemeris && progress >= segment.ephemeris.crossingProgress) {
+        const north = vehiclePosition.z >= 0;
+        const radius = Math.hypot(vehiclePosition.x, vehiclePosition.y, vehiclePosition.z);
+        const latitude = Math.round(Math.asin(Math.abs(vehiclePosition.z) / radius) * 180 / Math.PI);
+        ctx.fillStyle = '#b6d6ee';
+        ctx.font = '11px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(`${Math.round(radius)} а.е. · ${latitude}° ${north ? 'севернее' : 'южнее'} эклиптики`,
+          vehicle.x, vehicle.y + 24);
+      }
       let markerScale = 1;
       const annotation = missionSimulationApi.approachAnnotation(activeMission, progress, vehiclePosition);
-      PLANETS.filter(planet => innerBodies.has(planet.body)).forEach(planet => {
+      PLANETS.filter(planet => visibleBodies.has(planet.body)).forEach(planet => {
         const position = missionSimulationApi.heliocentricBodyPosition(activeMission, planet.body, progress);
         const screen = screenPoint(position);
         if (screen.x < -40 || screen.x > width + 40 || screen.y < -40 || screen.y > height + 40) return;
@@ -2577,7 +2643,8 @@
         ? segment.presentationOriginOffsetAu * pixelsPerAu - bodyDisplayRadius('Earth') + .5 : Infinity;
       const cruiseRadius = Math.max(.65, Math.min(5.5, clearance * .45, targetDistance * .27,
         localClearance * .7, departureClearance));
-      const radius = onSurface ? 1.8 : Math.min(cruiseRadius, 5.5 * markerScale) * pulse;
+      const radius = onSurface ? 1.8 : Math.max(segment.ephemeris ? 2.3 : 0,
+        Math.min(cruiseRadius, 5.5 * markerScale)) * pulse;
       ctx.save();
       ctx.shadowBlur = Math.min(26 * pulse, radius * (markerScale < 1 ? 1.8 : 4));
       ctx.shadowColor = burning ? '#ff6a32' : '#ffd26f';
@@ -2765,13 +2832,15 @@
       const date = missionSimulationApi.missionDateAtProgress(activeMission, visualProgress);
       simTime = date;
       document.getElementById('mission-simulation-date').textContent = missionSimulationApi.formatUtcDateTime(date);
-      updateMissionStory(elapsedFraction);
+      updateMissionStory(elapsedFraction, progress);
       updateMissionEvent(progress);
       drawMissionSimulation(visualProgress, visualProgress < progress ? 0 : timestamp, progress);
 
       if (elapsedFraction >= 1) {
         missionSimulationComplete = true;
         setMissionSimulationPaused(true);
+        document.getElementById('mission-complete-title').textContent = activeMission.status === 'active'
+          ? 'Показ завершён' : 'Полёт завершён';
         document.getElementById('mission-complete-result').textContent = missionSimulationApi.outcomeLabel(activeMission.status);
         setMissionCompleteOpen(true);
         missionSimulationFrame = null;
@@ -2939,6 +3008,11 @@
     });
     missionProgress.addEventListener('input', event => {
       const requestedProgress = Number(event.currentTarget.value) / 1000;
+      if (missionSimulationComplete && missionManualZoom > 1.8) {
+        missionManualZoom = 1;
+        missionPanX = 0;
+        missionPanY = 0;
+      }
       missionElapsedMs = missionSimulationApi.elapsedFractionAtPresentationProgress(
         activeMission,
         requestedProgress
@@ -2962,6 +3036,22 @@
         showMissionVehicle();
       }
     });
+    function zoomMissionMap(requestedZoom, anchor, initial = null) {
+      const progress = missionSimulationApi.visualProgressAtProgress(activeMission, Number(missionProgress.value) / 1000);
+      const automaticZoom = missionSimulationApi.heliocentricCameraState(activeMission, progress).automaticZoom;
+      const limits = missionSimulationApi.heliocentricZoomLimits(automaticZoom, missionSimulationComplete);
+      const zoom = Math.max(limits.min, Math.min(limits.max, requestedZoom));
+      if (missionSimulationComplete) {
+        const { center } = heliocentricMissionViewport();
+        const previous = initial || { zoom: missionManualZoom, panX: missionPanX, panY: missionPanY, anchor };
+        const ratio = zoom / previous.zoom;
+        missionPanX = anchor.x - center.x - ratio * (previous.anchor.x - center.x - previous.panX);
+        missionPanY = anchor.y - center.y - ratio * (previous.anchor.y - center.y - previous.panY);
+      }
+      missionManualZoom = zoom;
+      redrawCompletedMission();
+    }
+
     missionSimulationCanvas.addEventListener('wheel', event => {
       if (!activeMission || !missionSimulationApi.heliocentricTransferSegment(activeMission)) return;
       event.preventDefault();
@@ -2970,8 +3060,7 @@
         event.deltaMode,
         window.innerHeight
       );
-      missionManualZoom = Math.max(.5, Math.min(1.8, missionManualZoom * factor));
-      redrawCompletedMission();
+      zoomMissionMap(missionManualZoom * factor, { x: event.clientX, y: event.clientY });
     }, { passive: false });
     missionSimulationCanvas.addEventListener('mousedown', event => {
       if (event.button !== 0 || !activeMission
@@ -3015,7 +3104,10 @@
         missionTouchPanStart = null;
         missionPinchStart = {
           distance: Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY),
-          zoom: missionManualZoom
+          zoom: missionManualZoom,
+          panX: missionPanX,
+          panY: missionPanY,
+          anchor: { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 }
         };
       }
     }, { passive: true });
@@ -3032,11 +3124,9 @@
         event.preventDefault();
         const [first, second] = event.touches;
         const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
-        missionManualZoom = Math.max(.5, Math.min(
-          1.8,
-          missionPinchStart.zoom * distance / Math.max(1, missionPinchStart.distance)
-        ));
-        redrawCompletedMission();
+        const zoom = missionPinchStart.zoom * distance / Math.max(1, missionPinchStart.distance);
+        const anchor = { x: (first.clientX + second.clientX) / 2, y: (first.clientY + second.clientY) / 2 };
+        zoomMissionMap(zoom, anchor, missionPinchStart);
       }
     }, { passive: false });
     missionSimulationCanvas.addEventListener('touchend', event => {

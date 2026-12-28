@@ -140,7 +140,7 @@ test('каталог миссий доступен с карты и блокир
     assert.doesNotMatch(html, /function startMissionSimulation\(mission\) \{\s*closeMissionDetail\(\);\s*closeMissionCatalog\(\)/);
     assert.match(html, /Вернуться к списку миссий/);
     assert.match(html, /populateMissionStory\(mission\)/);
-    assert.match(html, /updateMissionStory\(progress\)/);
+    assert.match(html, /updateMissionStory\(progress, flightProgress\)/);
     assert.match(html, /missionSimulationApi\.traveledPathSegments\(activeMission, progress, 420\)/);
     assert.match(html, /const narrativeProgress = Math\.max\(0, Math\.min\(1, progress\)\)/);
     assert.doesNotMatch(html, /mission-story-milestone/);
@@ -152,7 +152,7 @@ test('каталог миссий доступен с карты и блокир
     for (const script of ['core/mission-schema', 'data/missions', 'core/mission-simulation']) {
         assert.ok(html.includes(`src/${script}.js?v=${version}"`));
     }
-    assert.match(html, /updateMissionStory\(elapsedFraction\)/);
+    assert.match(html, /updateMissionStory\(elapsedFraction, progress\)/);
     assert.match(html, /src\/ui\/mission-simulation\.css\?v=0\.4\.6/);
     assert.match(missionSimulationCss, /#mission-story-panel \{[^}]*bottom:78px;[^}]*margin-inline:auto/);
     assert.doesNotMatch(html, /story-below-map/);
@@ -180,7 +180,7 @@ test('каталог миссий доступен с карты и блокир
     assert.match(html, /function drawHeliocentricMission\(progress, timestamp, storyProgress\)/);
     assert.match(html, /secondaryOrbiterAtProgress\(activeMission, storyProgress\)/);
     assert.match(html, /missionSimulationApi\.heliocentricCameraState/);
-    assert.match(html, /missionManualZoom = Math\.max\(\.5, Math\.min\(1\.8/);
+    assert.match(html, /heliocentricZoomLimits\(automaticZoom, missionSimulationComplete\)/);
     assert.doesNotMatch(html, /mission-zoom-hint/);
     assert.doesNotMatch(html, /mission-accuracy/);
     assert.match(html, /flightEnd \* index \/ pathSampleCount/);

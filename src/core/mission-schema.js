@@ -504,6 +504,17 @@
                         || segment.arrivalMode !== 'orbit-landing')) {
                     pushError(errors, `${segmentPath}.freezeAfterLanding`, 'ожидался флаг остановки сцены после посадки');
                 }
+                if (segment.ephemeris !== undefined) {
+                    const { states, crossingProgress } = segment.ephemeris || {};
+                    if (!Array.isArray(states) || states.length < 2 || states.some((row, index) =>
+                        !Array.isArray(row) || row.length !== 7 || !row.every(Number.isFinite)
+                        || (index > 0 && row[0] <= states[index - 1]?.[0]))) {
+                        pushError(errors, `${segmentPath}.ephemeris.states`, 'ожидались упорядоченные состояния XYZ и скорости');
+                    }
+                    if (!Number.isFinite(crossingProgress) || crossingProgress <= segment.encounterProgress || crossingProgress >= 1) {
+                        pushError(errors, `${segmentPath}.ephemeris.crossingProgress`, 'неверный момент пересечения гелиопаузы');
+                    }
+                }
                 if (segment.encounters !== undefined) {
                     if (!Array.isArray(segment.encounters) || segment.encounters.length < 2) {
                         pushError(errors, `${segmentPath}.encounters`, 'ожидалось не менее двух межпланетных встреч');
@@ -526,6 +537,14 @@
                                 pushError(errors, `${encounterPath}.progress`, 'встречи должны идти по возрастанию внутри шкалы');
                             }
                             previousProgress = encounter.progress;
+                            if (segment.ephemeris) {
+                                if (!Array.isArray(encounter.points) || encounter.points.length !== 49
+                                    || encounter.points.some(point => !Array.isArray(point)
+                                        || point.length !== 3 || !point.every(Number.isFinite))) {
+                                    pushError(errors, `${encounterPath}.points`, 'ожидались 49 планетоцентрических XYZ-точек');
+                                }
+                                return;
+                            }
                             if (!['sunlit', 'night'].includes(encounter.hemisphere)) {
                                 pushError(errors, `${encounterPath}.hemisphere`, 'неизвестная сторона пролёта');
                             }

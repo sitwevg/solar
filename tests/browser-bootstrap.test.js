@@ -22,6 +22,7 @@ test('каталог загружается в браузер рядом с Comm
     });
 
     runBrowserScript(context, 'src/core/mission-schema.js');
+    runBrowserScript(context, 'src/data/voyager-ephemerides.js');
     runBrowserScript(context, 'src/data/missions.js');
     runBrowserScript(context, 'src/core/catalog-bootstrap.js');
     runBrowserScript(context, 'src/core/mission-catalog-view.js');
